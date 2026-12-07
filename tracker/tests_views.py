@@ -27,6 +27,11 @@ class TrackerViewTests(TestCase):
         for name in ("po_list", "po_add", "export_xlsx", "import_xlsx"):
             self.assertEqual(self.client.get(reverse(name)).status_code, 302, name)
 
+    def test_healthz_is_public_and_checks_database(self):
+        resp = self.client.get(reverse("healthz"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.content, b"ok")
+
     def test_add_po_creates_and_redirects(self):
         self.client.force_login(self.staff)
         resp = self.client.post(reverse("po_add"), {

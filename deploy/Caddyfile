@@ -1,0 +1,23 @@
+# Caddy reverse proxy for PO Tracker.
+# Copy to /etc/caddy/Caddyfile and replace the hostname with your real one.
+# Caddy obtains and renews the Let's Encrypt certificate automatically.
+
+po.example.com {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:8001
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/po-tracker.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+	}
+}

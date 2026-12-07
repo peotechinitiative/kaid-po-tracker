@@ -57,6 +57,13 @@ Test: `python manage.py sync_outlook --days 7`. Then schedule it:
 - Everything else goes to **Email review**, where a person clicks Apply or Ignore.
 - Each decision is kept as history with the evidence sentence and a link back to the email.
 
-## 4. Production notes
-Use Postgres (set DB_*), serve with gunicorn behind HTTPS (nginx/Caddy), `python manage.py collectstatic`,
-nightly `pg_dump` backups kept off the server. Keep the token cache file private (it is written chmod 600).
+## 4. Deployment
+See **[deploy/README.md](deploy/README.md)** for the full runbook: free Ubuntu VM (Oracle Cloud
+Always Free), PostgreSQL, gunicorn under systemd, Caddy for automatic HTTPS, WhiteNoise for static
+files, a 5-minute Outlook sync timer, nightly `pg_dump` backups, and how to move existing data from
+`db.sqlite3`.
+
+```bash
+sudo bash deploy/setup-server.sh po.example.com        # one-time provisioning
+sudo -u potracker bash /srv/po_tracker/deploy/deploy.sh  # each release
+```

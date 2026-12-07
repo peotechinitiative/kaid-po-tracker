@@ -1,0 +1,31 @@
+[Unit]
+Description=PO Tracker (gunicorn)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=potracker
+Group=potracker
+WorkingDirectory=/srv/po_tracker
+EnvironmentFile=/etc/po-tracker.env
+ExecStart=/srv/po_tracker/.venv/bin/gunicorn config.wsgi:application \
+    --bind 127.0.0.1:8001 \
+    --workers 3 \
+    --threads 2 \
+    --timeout 60 \
+    --graceful-timeout 30 \
+    --access-logfile - \
+    --error-logfile -
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/srv/po_tracker /var/lib/po-tracker
+
+[Install]
+WantedBy=multi-user.target

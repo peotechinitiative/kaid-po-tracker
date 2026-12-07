@@ -1,0 +1,13 @@
+[Unit]
+Description=Import PO approval emails from Outlook
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=potracker
+Group=potracker
+WorkingDirectory=/srv/po_tracker
+EnvironmentFile=/etc/po-tracker.env
+ExecStart=/srv/po_tracker/.venv/bin/python manage.py sync_outlook --days 14
+TimeoutStartSec=300

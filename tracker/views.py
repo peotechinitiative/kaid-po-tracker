@@ -1,0 +1,274 @@
+import io
+from decimal import Decimal, InvalidOperation
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.utils.dateparse import parse_date
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from .forms import POForm
+from .importer import parse_workbook
+from .models import PO, Finding, Invoice
+
+MAX_IMPORT_BYTES = 20 * 1024 * 1024
+MAX_IMPORT_ROWS = 5000
+
+
+def _filtered_rows(request):
+    q = request.GET.get("q", "").strip()
+    statuses = [s for s in request.GET.getlist("status") if s]
+    projects = [p for p in request.GET.getlist("project") if p]
+    qs = PO.objects.with_totals()
+    if q:
+        qs = qs.filter(Q(number__icontains=q) | Q(vendor__icontains=q) | Q(entity__icontains=q))
+    if statuses:
+        qs = qs.filter(status__in=statuses)
+    if projects:
+        qs = qs.filter(project__in=projects)
+    return list(qs.order_by("project", "number")), q, statuses, projects
+
+
+@login_required
+def po_list(request):
+    rows, q, statuses, projects = _filtered_rows(request)
+    live = [p for p in rows if p.status != PO.Status.CANCELLED]
+    tv, tu = sum(p.value for p in live), sum(p.used for p in live)
+    return render(request, "tracker/po_list.html", {
+        "rows": rows, "total_value": tv, "total_used": tu, "total_balance": tv - tu,
+        "over": [p for p in live if p.balance < 0],
+        "projects": PO.objects.order_by("project").values_list("project", flat=True).distinct(),
+        "statuses": PO.Status.choices, "f": {"q": q, "statuses": statuses, "projects": projects},
+    })
+
+
+def _money(raw, label, required=True):
+    raw = (raw or "").replace(",", "").strip()
+    if not raw:
+        if required:
+            raise ValidationError(f"{label} is required.")
+        return Decimal("0")
+    try:
+        v = Decimal(raw)
+    except InvalidOperation:
+        raise ValidationError(f"{label} is not a number.")
+    if v < 0:
+        raise ValidationError(f"{label} cannot be negative.")
+    return v.quantize(Decimal("0.01"))
+
+
+@login_required
+def po_add(request):
+    form = POForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        po = form.save()
+        messages.success(request, f"{po.number} added.")
+        return redirect("po_detail", pk=po.pk)
+    return render(request, "tracker/po_add.html", {"form": form})
+
+
+@login_required
+def export_xlsx(request):
+    rows, *_ = _filtered_rows(request)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Purchase orders"
+    headers = ["PO number", "Project", "Entity", "Vendor", "Spend class", "PO value (NGN)",
+               "Opening used", "Invoiced", "Used", "Balance", "Used %", "Status", "Date", "Note"]
+    ws.append(headers)
+
+    money_cols = {6, 7, 8, 9, 10}  # 1-based columns with amounts
+    for p in rows:
+        ws.append([
+            p.number, p.project, p.entity, p.vendor, p.spend_class,
+            float(p.value), float(p.opening_used), float(p.invoiced_total),
+            float(p.used), float(p.balance), float(p.pct), p.get_status_display(),
+            p.date.isoformat() if p.date else "", p.note,
+        ])
+
+    money_fmt = "#,##0.00"
+    for row in ws.iter_rows(min_row=2, max_row=ws.max_row):
+        for cell in row:
+            if cell.column in money_cols:
+                cell.number_format = money_fmt
+
+    live = [p for p in rows if p.status != PO.Status.CANCELLED]
+    tv, tu = sum(p.value for p in live), sum(p.used for p in live)
+    ws.append(["Total (live POs)", "", "", "", "", float(tv), "", "", float(tu), float(tv - tu), "", "", "", ""])
+    total_row = ws.max_row
+    for cell in ws[total_row]:
+        cell.font = Font(bold=True)
+        if cell.column in money_cols:
+            cell.number_format = money_fmt
+
+    header_fill = PatternFill("solid", fgColor="1F5FBF")
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = header_fill
+        cell.alignment = Alignment(vertical="center")
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(rows) + 1}"
+
+    widths = [18, 22, 8, 24, 16, 16, 14, 14, 14, 14, 9, 12, 12, 34]
+    for i, width in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = width
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    resp = HttpResponse(
+        buf.getvalue(),
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    resp["Content-Disposition"] = f'attachment; filename="po_tracker_{timezone.localdate():%Y-%m-%d}.xlsx"'
+    return resp
+
+
+def _to_decimal(value):
+    return Decimal(str(value)) if value not in (None, "") else Decimal("0")
+
+
+def _po_from_item(item):
+    kaid = item.get("kaid_figure")
+    return PO(
+        number=item["number"], project=item.get("project", "") or "",
+        entity=item.get("entity", "") or "", vendor=item.get("vendor", "") or "",
+        spend_class=item.get("spend_class", "") or "", value=_to_decimal(item.get("value")),
+        opening_used=_to_decimal(item.get("opening_used")),
+        status=item.get("status", "pending"), date=item.get("date") or None,
+        note=item.get("note", "") or "", kaid_figure=None if kaid is None else Decimal(str(kaid)),
+    )
+
+
+@login_required
+def import_xlsx(request):
+    if not request.user.is_staff:
+        raise PermissionDenied("Only staff can import a workbook.")
+
+    if request.method == "POST" and request.POST.get("action") == "cancel":
+        request.session.pop("import_preview", None)
+        return redirect("po_list")
+
+    if request.method == "POST" and request.POST.get("action") == "confirm":
+        saved = request.session.get("import_preview")
+        if not saved:
+            messages.error(request, "That import preview expired. Upload the workbook again.")
+            return redirect("import_xlsx")
+        made = skipped = failed = 0
+        for item in saved["items"]:
+            if PO.objects.filter(number__iexact=item["number"]).exists():
+                skipped += 1
+                continue
+            if item.get("value") is None:
+                failed += 1
+                continue
+            try:
+                with transaction.atomic():
+                    _po_from_item(item).save()
+                made += 1
+            except (IntegrityError, InvalidOperation, ValueError):
+                failed += 1
+        request.session.pop("import_preview", None)
+        msg = f"Import finished: {made} added, {skipped} already in the tracker, {failed} skipped as invalid."
+        messages.success(request, msg)
+        return redirect("po_list")
+
+    if request.method == "POST":
+        upload = request.FILES.get("file")
+        if not upload:
+            messages.error(request, "Choose a workbook (.xlsx) to upload.")
+            return redirect("import_xlsx")
+        if not upload.name.lower().endswith(".xlsx"):
+            messages.error(request, "Only .xlsx workbooks can be imported.")
+            return redirect("import_xlsx")
+        if upload.size > MAX_IMPORT_BYTES:
+            messages.error(request, "That workbook is larger than 20 MB.")
+            return redirect("import_xlsx")
+        try:
+            items, problems = parse_workbook(upload)
+        except Exception as exc:  # openpyxl raises several different errors for bad files
+            messages.error(request, f"That workbook could not be read: {exc}")
+            return redirect("import_xlsx")
+        if len(items) > MAX_IMPORT_ROWS:
+            messages.error(request, f"That workbook has {len(items)} rows; the limit is {MAX_IMPORT_ROWS}.")
+            return redirect("import_xlsx")
+
+        existing = {n.lower() for n in PO.objects.filter(
+            number__in=[i["number"] for i in items]).values_list("number", flat=True)}
+        preview = [dict(i, exists=i["number"].lower() in existing) for i in items]
+        request.session["import_preview"] = {
+            "name": upload.name, "items": items, "problems": problems,
+            "at": timezone.now().isoformat(),
+        }
+        return render(request, "tracker/import.html", {
+            "stage": "preview", "source_name": upload.name, "items": preview,
+            "problems": problems, "new_count": sum(1 for i in preview if not i["exists"]),
+            "skip_count": sum(1 for i in preview if i["exists"]),
+        })
+
+    return render(request, "tracker/import.html", {"stage": "upload"})
+
+
+@login_required
+def po_detail(request, pk):
+    po = get_object_or_404(PO.objects.with_totals(), pk=pk)
+    if request.method == "POST":
+        act = request.POST.get("action")
+        try:
+            if act == "status":
+                new = request.POST.get("status")
+                if new not in {c.value for c in PO.Status}:
+                    raise ValidationError("Unknown status.")
+                po.apply_decision(new, "manual", request.POST.get("note", ""), user=request.user)
+                messages.success(request, f"Marked {po.number} as {new}.")
+            elif act == "invoice":
+                inv = Invoice(po=po, number=request.POST.get("number", "").strip(),
+                              date=parse_date(request.POST.get("date", "")) or None,
+                              net=_money(request.POST.get("net"), "Net amount"),
+                              vat=_money(request.POST.get("vat"), "VAT", required=False), created_by=request.user)
+                if not inv.number:
+                    raise ValidationError("Invoice number is required.")
+                over = po.used + inv.total > po.value
+                if over and not request.user.is_staff:
+                    raise ValidationError(f"This invoice would put the PO over its value by {po.used + inv.total - po.value:,.2f}. Ask an admin.")
+                inv.over_limit = over
+                inv.clean()
+                with transaction.atomic():
+                    inv.save()
+                messages.success(request, "Invoice added." + (" Note: PO is now over its value." if over else ""))
+            elif act == "delete_invoice" and request.user.is_staff:
+                get_object_or_404(Invoice, pk=request.POST.get("invoice"), po=po).delete()
+                messages.success(request, "Invoice deleted.")
+        except ValidationError as e:
+            messages.error(request, " ".join(e.messages))
+        except IntegrityError:
+            messages.error(request, "That invoice number already exists on this PO.")
+        return redirect("po_detail", pk=pk)
+    return render(request, "tracker/po_detail.html", {
+        "po": po, "invoices": po.invoices.all(), "decisions": po.decisions.select_related("by", "email")[:20],
+        "statuses": PO.Status.choices,
+        "warn_declined": po.status in (PO.Status.DECLINED, PO.Status.CANCELLED) and po.invoices.exists()})
+
+
+@login_required
+def review(request):
+    if request.method == "POST":
+        f = get_object_or_404(Finding, pk=request.POST.get("finding"), state=Finding.State.PENDING)
+        if request.POST.get("action") == "apply" and f.po and f.decision in ("approved", "declined"):
+            f.po.apply_decision(f.decision, "email", f.evidence, user=request.user, email=f.email)
+            f.state = Finding.State.APPLIED
+            messages.success(request, f"{f.po.number} marked {f.decision}.")
+        else:
+            f.state = Finding.State.IGNORED
+        f.save()
+        return redirect("review")
+    pending = Finding.objects.filter(state=Finding.State.PENDING).select_related("email", "po")
+    recent = Finding.objects.exclude(state=Finding.State.PENDING).exclude(decision="unclear").select_related("email", "po")[:15]
+    return render(request, "tracker/review.html", {"pending": pending, "recent": recent})

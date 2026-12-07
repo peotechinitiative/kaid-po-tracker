@@ -1,0 +1,21 @@
+{% extends "tracker/base.html" %}{% block body %}
+<div class="cards"><div class="c"><span class="mu">Total PO value</span><b>₦{{ total_value|floatformat:"0g" }}</b></div>
+<div class="c"><span class="mu">Amount used</span><b>₦{{ total_used|floatformat:"0g" }}</b></div>
+<div class="c"><span class="mu">Balance</span><b>₦{{ total_balance|floatformat:"0g" }}</b></div>
+<div class="c"><span class="mu">Over-invoiced POs</span><b {% if over %}class="neg"{% endif %}>{{ over|length }}</b></div></div>
+<div class="toolbar">
+<form class="bar" method="get"><input name="q" placeholder="Search PO, vendor, entity" value="{{ f.q }}" style="flex:1;min-width:160px">
+<details class="filter-menu"><summary>{% if f.projects %}Projects &middot; {{ f.projects|length }}{% else %}All projects{% endif %}</summary>
+<div class="menu">{% for p in projects %}<label><input type="checkbox" name="project" value="{{ p }}" {% if p in f.projects %}checked{% endif %}> {{ p }}</label>{% empty %}<span class="mu">No projects yet</span>{% endfor %}</div></details>
+<details class="filter-menu"><summary>{% if f.statuses %}Status &middot; {{ f.statuses|length }}{% else %}All statuses{% endif %}</summary>
+<div class="menu">{% for v,l in statuses %}<label><input type="checkbox" name="status" value="{{ v }}" {% if v in f.statuses %}checked{% endif %}> {{ l }}</label>{% endfor %}</div></details>
+<button class="p">Filter</button>{% if f.q or f.projects or f.statuses %}<a class="btn" href="{% url 'po_list' %}">Clear</a>{% endif %}</form>
+<a class="btn" href="{% url 'po_add' %}">+ Add PO</a>
+<a class="btn" href="{% url 'export_xlsx' %}?{{ request.GET.urlencode }}">Export to Excel</a>
+{% if user.is_staff %}<a class="btn" href="{% url 'import_xlsx' %}">Import</a>{% endif %}
+</div>
+<div class="wrap"><table><thead><tr><th>PO</th><th>Project</th><th>Entity</th><th class="n">PO value</th><th class="n">Used</th><th class="n">Balance</th><th class="n">Used %</th><th>Status</th></tr></thead><tbody>
+{% for p in rows %}<tr><td><a href="{% url 'po_detail' p.pk %}">{{ p.number }}</a></td><td>{{ p.project }}</td><td>{{ p.entity }}</td><td class="n">{{ p.value|floatformat:"0g" }}</td><td class="n">{{ p.used|floatformat:"0g" }}</td>
+<td class="n {% if p.balance < 0 %}neg{% endif %}">{{ p.balance|floatformat:"0g" }}</td><td class="n">{{ p.pct|floatformat:0 }}%</td><td><span class="b {{ p.status }}">{{ p.get_status_display }}</span></td></tr>
+{% empty %}<tr><td colspan="8">No purchase orders match.</td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

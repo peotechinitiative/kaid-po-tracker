@@ -1,0 +1,21 @@
+{% extends "tracker/base.html" %}{% block body %}
+<a href="/">&larr; All POs</a><h1>{{ po.number }} <span class="b {{ po.status }}">{{ po.get_status_display }}</span></h1>
+<div class="mu">{{ po.project }} &middot; {{ po.entity }}{% if po.vendor %} &middot; {{ po.vendor }}{% endif %}{% if po.spend_class %} &middot; {{ po.spend_class }}{% endif %}{% if po.date %} &middot; {{ po.date }}{% endif %}</div>
+{% if po.note %}<div class="mu">Note: {{ po.note }}</div>{% endif %}{% if po.kaid_figure is not None %}<div class="mu">Vendor's own figure: ₦{{ po.kaid_figure|floatformat:2 }}</div>{% endif %}
+<div class="cards"><div class="c"><span class="mu">PO value</span><b>₦{{ po.value|floatformat:2 }}</b></div><div class="c"><span class="mu">Used</span><b>₦{{ po.used|floatformat:2 }}</b></div>
+<div class="c"><span class="mu">Balance</span><b {% if po.balance < 0 %}class="neg"{% endif %}>₦{{ po.balance|floatformat:2 }}</b></div></div>
+{% if po.balance < 0 %}<div class="msg error">Over the PO value by ₦{{ po.balance|floatformat:2 }}.</div>{% endif %}
+{% if warn_declined %}<div class="msg error">This PO is {{ po.get_status_display|lower }} but has invoices.</div>{% endif %}
+<div class="card"><b>Status</b><form method="post" class="row">{% csrf_token %}<input type="hidden" name="action" value="status">
+<select name="status">{% for v,l in statuses %}<option value="{{ v }}" {% if po.status == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+<input name="note" placeholder="Note (optional)" style="flex:1"><button class="p">Set status</button></form></div>
+<div class="card"><b>Invoices</b><div class="mu">Opening amount from the old tracker sheet: ₦{{ po.opening_used|floatformat:2 }}</div>
+<div class="wrap"><table style="min-width:520px"><thead><tr><th>Invoice</th><th>Date</th><th class="n">Net</th><th class="n">VAT</th><th class="n">Total</th><th></th></tr></thead><tbody>
+{% for i in invoices %}<tr><td>{{ i.number }}{% if i.over_limit %} <span class="neg">(over limit)</span>{% endif %}</td><td>{{ i.date|default:"" }}</td><td class="n">{{ i.net|floatformat:2 }}</td><td class="n">{{ i.vat|floatformat:2 }}</td><td class="n">{{ i.total|floatformat:2 }}</td>
+<td>{% if user.is_staff %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="delete_invoice"><input type="hidden" name="invoice" value="{{ i.pk }}"><button>Delete</button></form>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="6" class="mu">No invoices yet.</td></tr>{% endfor %}</tbody></table></div>
+{% if po.status == "declined" or po.status == "cancelled" %}<p class="mu">Invoices cannot be added to a {{ po.get_status_display|lower }} PO.</p>{% else %}
+<form method="post" class="row">{% csrf_token %}<input type="hidden" name="action" value="invoice"><input name="number" placeholder="Invoice no." required>
+<input name="date" type="date"><input name="net" inputmode="decimal" placeholder="Net amount" required><input name="vat" inputmode="decimal" placeholder="VAT (as calculated by IHS)"><button class="p">Add invoice</button></form>{% endif %}</div>
+<div class="card"><b>Decision history</b>{% for d in decisions %}<div class="mu">{{ d.created_at|date:"d M Y H:i" }} &middot; {{ d.decision }} &middot; {{ d.source }}{% if d.by %} &middot; {{ d.by.username }}{% endif %}{% if d.evidence %} &middot; &ldquo;{{ d.evidence }}&rdquo;{% endif %}{% if d.email and d.email.web_link %} &middot; <a href="{{ d.email.web_link }}" rel="noopener">open email</a>{% endif %}</div>{% empty %}<div class="mu">No decisions recorded.</div>{% endfor %}</div>
+{% endblock %}

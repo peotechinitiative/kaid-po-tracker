@@ -1,0 +1,25 @@
+{% extends "tracker/base.html" %}{% block body %}
+<a href="/">&larr; All POs</a><h1>Import PO workbook</h1>
+{% if stage == "preview" %}
+<div class="mu">Source: {{ source_name }}</div>
+<div class="cards">
+<div class="c"><span class="mu">Rows found</span><b>{{ items|length }}</b></div>
+<div class="c"><span class="mu">New POs</span><b>{{ new_count }}</b></div>
+<div class="c"><span class="mu">Already in tracker</span><b>{{ skip_count }}</b></div>
+<div class="c"><span class="mu">Parsing problems</span><b {% if problems %}class="neg"{% endif %}>{{ problems|length }}</b></div>
+</div>
+<p class="mu">Nothing is saved yet. POs already in the tracker are skipped; check the list, then confirm.</p>
+<div class="wrap"><table><thead><tr><th>PO</th><th>Project</th><th>Entity</th><th class="n">Value</th><th class="n">Opening used</th><th>Status</th><th>Date</th><th></th></tr></thead><tbody>
+{% for i in items %}<tr><td>{{ i.number }}</td><td>{{ i.project }}</td><td>{{ i.entity }}</td><td class="n">{{ i.value|floatformat:2 }}</td><td class="n">{{ i.opening_used|floatformat:2 }}</td><td>{{ i.status }}</td><td>{{ i.date|default:"" }}</td><td>{% if i.exists %}<span class="b pending">already in tracker</span>{% else %}<span class="b approved">new</span>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="8" class="mu">No purchase orders found in that workbook.</td></tr>{% endfor %}</tbody></table></div>
+{% if problems %}<div class="card"><b>Parsing problems</b>{% for p in problems %}<div class="mu">{{ p }}</div>{% endfor %}</div>{% endif %}
+<form method="post" class="row">{% csrf_token %}<button class="p" name="action" value="confirm">Import {{ new_count }} new PO{{ new_count|pluralize }}</button><button name="action" value="cancel">Cancel</button></form>
+{% else %}
+<p class="mu">Upload the existing tracker workbook (.xlsx). POs are read from the first sheet and, if present, the second sheet. You will see a preview before anything is saved.</p>
+<form method="post" enctype="multipart/form-data" class="card formgrid">
+{% csrf_token %}
+<div class="field"><label for="id_file">Workbook (.xlsx)</label><input type="file" name="file" id="id_file" accept=".xlsx" required><div class="mu">Maximum 20 MB and 5,000 rows.</div></div>
+<div class="actions"><button class="p">Preview import</button><a class="btn" href="/">Cancel</a></div>
+</form>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,9 @@
+{% extends "tracker/base.html" %}{% block body %}<h1>Email review</h1>
+<div class="mu">Emails the tool could not apply on its own. Nothing changes until you click Apply.</div>
+{% for f in pending %}<div class="card"><b>{{ f.po_number }}</b> {% if not f.po %}<span class="neg">not in tracker</span>{% endif %} <span class="b {{ f.decision }}">{{ f.decision }}</span> <span class="mu">({{ f.confidence }} confidence)</span>
+<div class="mu">From {{ f.email.sender }} &middot; {{ f.email.received_at|date:"d M Y H:i" }} &middot; {{ f.email.subject }}{% if f.email.web_link %} &middot; <a href="{{ f.email.web_link }}" rel="noopener">open email</a>{% endif %}</div>
+<div>&ldquo;{{ f.evidence }}&rdquo;</div>{% if f.po and f.po.status != "pending" %}<div class="mu">PO is currently {{ f.po.get_status_display|lower }}.</div>{% endif %}
+<form method="post" class="row">{% csrf_token %}<input type="hidden" name="finding" value="{{ f.pk }}">{% if f.po %}<button class="p" name="action" value="apply">Apply {{ f.decision }}</button>{% endif %}<button name="action" value="ignore">Ignore</button></form></div>
+{% empty %}<div class="card">Nothing waiting for review.</div>{% endfor %}
+<h2>Recently handled</h2>{% for f in recent %}<div class="mu">{{ f.email.received_at|date:"d M H:i" }} &middot; {{ f.po_number }} &middot; {{ f.decision }} &middot; {{ f.get_state_display }}{% if f.auto_applied %} (automatic){% endif %}</div>{% endfor %}
+{% endblock %}

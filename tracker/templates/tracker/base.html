@@ -1,0 +1,36 @@
+{% load static %}<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PO Tracker</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b2430;--mu:#64707f;--bd:#dde2e8;--ac:#1f5fbf;--ok:#17803d;--no:#c0392b;--wa:#b7791f}
+@media(prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1b222b;--tx:#e8ecf1;--mu:#94a0ae;--bd:#2c3744;--ac:#6ea3f0;--ok:#4cc27a;--no:#ef7b6e;--wa:#e0b25a;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 Arial,Helvetica,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:16px}nav{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--bd)}
+nav a{color:var(--ac);text-decoration:none}nav form{margin-left:auto}nav .brand img{height:26px;width:auto;display:block;background:#fff;border-radius:4px;padding:2px 5px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}.c,.card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.c b{display:block;font-size:17px}.mu{color:var(--mu);font-size:12px}
+button,select,input,textarea{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:6px 10px}button{cursor:pointer}button.p{background:var(--ac);color:#fff;border-color:var(--ac)}
+.btn{display:inline-block;padding:6px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--ac);text-decoration:none;white-space:nowrap}
+.btn.p{background:var(--ac);color:#fff;border-color:var(--ac)}
+.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--bd);border-radius:8px}table{width:100%;border-collapse:collapse;min-width:720px}
+th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--bd);white-space:nowrap}th{color:var(--mu);font-size:12px}.n{text-align:right}
+.b{padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid currentColor}.approved{color:var(--ok)}.declined,.cancelled,.neg{color:var(--no)}.pending{color:var(--wa)}
+.msg{padding:8px 12px;border-radius:6px;margin:8px 0;border:1px solid var(--bd);background:var(--card)}.msg.error{color:var(--no);border-color:var(--no)}.msg.success{color:var(--ok)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}.toolbar form.bar{flex:1;margin:0;min-width:260px}
+.filter-menu{position:relative}
+.filter-menu>summary{cursor:pointer;padding:6px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--ac);list-style:none;user-select:none;white-space:nowrap}
+.filter-menu>summary::-webkit-details-marker{display:none}
+.filter-menu>summary::after{content:" \25BE"}
+.filter-menu[open]>summary::after{content:" \25B4"}
+.filter-menu .menu{position:absolute;left:0;top:calc(100% + 4px);z-index:20;min-width:190px;max-width:min(340px,85vw);max-height:280px;overflow:auto;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:6px;box-shadow:0 8px 24px rgba(0,0,0,.15)}
+.filter-menu .menu label{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:4px;white-space:nowrap;font-size:13px;cursor:pointer}
+.filter-menu .menu label:hover{background:var(--bg)}
+.filter-menu .menu input{width:auto;margin:0}
+.formgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.formgrid .field{display:flex;flex-direction:column;gap:3px}.formgrid label{font-size:12px;color:var(--mu)}.formgrid input,.formgrid select{width:100%}
+.formgrid .actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:4px}.err{color:var(--no);font-size:12px}
+.nowrap{white-space:nowrap}
+</style></head><body>
+<nav><a class="brand" href="/"><img src="{% static 'images/kaid-logo.jpg' %}" alt="KAID Global Resources Nig. Ltd."></a><a href="/">Purchase orders</a><a href="{% url 'po_add' %}">Add PO</a><a href="/review/">Email review</a>{% if user.is_staff %}<a href="{% url 'import_xlsx' %}">Import</a><a href="/admin/">Admin</a>{% endif %}
+{% if user.is_authenticated %}<form method="post" action="/logout/">{% csrf_token %}<button>Sign out ({{ user.username }})</button></form>{% endif %}</nav>
+<main>{% for m in messages %}<div class="msg {{ m.tags }}">{{ m }}</div>{% endfor %}{% block body %}{% endblock %}</main></body></html>

@@ -1,0 +1,62 @@
+# PO Tracker (standalone)
+
+Tracks purchase orders, their invoices and approve/decline decisions. Reads approval emails from
+Outlook (Microsoft 365) through Microsoft Graph. No AI service, no third-party platform.
+
+Used amount = opening amount (from your old sheet) + sum of invoices (net + VAT as calculated by IHS).
+Balance = PO value - used. Both are always calculated, never typed.
+
+> Status: running locally. The web app, Excel export/import, Add PO page and invoice tracking are in use;
+> the email reader and sheet importer have passing tests (`python -m unittest tracker.tests_mailparse`,
+> plus `python manage.py test tracker` for the views).
+
+## 1. Install
+```
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env     # fill in, then: set -a; . ./.env; set +a
+python manage.py makemigrations tracker
+python manage.py migrate
+python manage.py createsuperuser
+python manage.py import_xlsx "/path/to/RFI-GEM-RMS_PO_tracker.xlsx"   # optional: or use the Import page
+python manage.py runserver
+```
+Add team members in /admin/ (Users). Staff users may add invoices that go over a PO's value and delete
+invoices; other users are blocked from over-invoicing.
+
+## 1b. Using the tracker
+- **Add PO** (`/po/add/`, also linked from the toolbar): create a purchase order without opening the
+  admin screen. Opening used is the amount already spent before invoices were tracked here; used and
+  balance are always calculated.
+- **Export to Excel**: the button on the purchase-order list downloads the currently filtered list as an
+  `.xlsx` workbook (PO details, amounts, status, date, note and a live-PO totals row).
+- **Import** (staff only, `/import/`): upload an existing tracker workbook, preview the parsed rows, then
+  confirm. PO numbers already in the tracker are skipped; parsing problems are listed before you commit.
+  The `import_xlsx` management command still works as a CLI fallback.
+
+## 2. Connect Outlook (company mailbox)
+Ask your IT admin (or do it yourself if you have rights) to create an app registration in Microsoft Entra:
+1. App registrations > New. Name "PO Tracker". Single tenant.
+2. Authentication > Advanced settings > **Allow public client flows = Yes**.
+3. API permissions > Microsoft Graph > Delegated > **Mail.Read** (read only). Grant admin consent if required.
+4. Copy the Application (client) ID and Directory (tenant) ID into `.env` as MS_CLIENT_ID, MS_TENANT_ID.
+
+Suggested wording for IT: "Please register an internal app that reads mail from one mailbox, delegated
+Mail.Read only, so purchase-order approval emails can be logged. It cannot send, change or delete mail."
+
+Then, in Outlook, make a rule that moves PO approval/decline emails into a folder named like OUTLOOK_FOLDER.
+Sign in once on the server: `python manage.py outlook_login` (follow the printed code instructions).
+Test: `python manage.py sync_outlook --days 7`. Then schedule it:
+`*/3 * * * * cd /srv/po_tracker && .venv/bin/python manage.py sync_outlook >> sync.log 2>&1`
+
+## 3. How decisions are applied
+- Email stored only if it mentions a PO number. Quoted older messages in a thread are ignored.
+- "Please approve", "pending approval", "awaiting approval" are never treated as decisions.
+- Applied automatically ONLY when: sender is in APPROVER_EMAILS, the decision word is in the same sentence as
+  the PO number, the PO is currently Pending, and the email does not contradict itself.
+- Everything else goes to **Email review**, where a person clicks Apply or Ignore.
+- Each decision is kept as history with the evidence sentence and a link back to the email.
+
+## 4. Production notes
+Use Postgres (set DB_*), serve with gunicorn behind HTTPS (nginx/Caddy), `python manage.py collectstatic`,
+nightly `pg_dump` backups kept off the server. Keep the token cache file private (it is written chmod 600).

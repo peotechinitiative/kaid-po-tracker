@@ -1,0 +1,11 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block branding %}
+<div id="site-name">
+    <a href="{% url 'admin:index' %}">
+        <img src="{% static 'images/kaid-logo.jpg' %}" alt="KAID Global Resources" style="height: 34px; vertical-align: middle; margin-right: 10px; background: #fff; border-radius: 4px; padding: 2px 6px;">
+        KAID Global Resources ADMINISTRATION
+    </a>
+</div>
+{% endblock %}

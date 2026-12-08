@@ -386,15 +386,46 @@ class TrackerViewTests(TestCase):
         self.assertEqual(po.invoices.count(), 1)
         self.assertFalse(Invoice.objects.filter(number="KGRNL/26/INT/999").exists())
 
-    def test_used_counts_invoices_not_the_old_sheet_opening(self):
+    def test_used_starts_from_the_old_sheet_then_follows_invoices(self):
         po = PO.objects.create(
-            number="PO-OLD", value=Decimal("1000"), opening_used=Decimal("1000"))
-        self.assertEqual(po.used, Decimal("0.00"))
-        self.assertEqual(po.balance, Decimal("1000.00"))
+            number="PO-OLD", value=Decimal("1000"), opening_used=Decimal("900"))
+        self.assertEqual(po.used, Decimal("900.00"))
+        self.assertEqual(po.balance, Decimal("100.00"))
+
+        # This invoice is inside the amount the old sheet already recorded as used.
         Invoice.objects.create(po=po, number="INV-1", net=Decimal("400"), vat=Decimal("30"))
         po = PO.objects.with_totals().get(pk=po.pk)
-        self.assertEqual(po.used, Decimal("430.00"))
-        self.assertEqual(po.balance, Decimal("570.00"))
+        self.assertEqual(po.used, Decimal("900.00"))
+        self.assertEqual(po.balance, Decimal("100.00"))
+
+        # Invoices now pass the old figure: the excess reduces the balance.
+        Invoice.objects.create(po=po, number="INV-2", net=Decimal("500"), vat=Decimal("20"))
+        po = PO.objects.with_totals().get(pk=po.pk)
+        self.assertEqual(po.used, Decimal("950.00"))
+        self.assertEqual(po.balance, Decimal("50.00"))
+
+        Invoice.objects.create(po=po, number="INV-3", net=Decimal("100"), vat=Decimal("0"))
+        po = PO.objects.with_totals().get(pk=po.pk)
+        self.assertEqual(po.used, Decimal("1050.00"))
+        self.assertEqual(po.balance, Decimal("-50.00"))
+
+    def test_capture_invoice_inside_old_used_does_not_flag_the_po(self):
+        po = PO.objects.create(
+            number="PO-NG010035963", value=Decimal("1000000"),
+            opening_used=Decimal("1000000"))
+        self.client.force_login(self.staff)
+        self._upload_invoice()
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG010035963", "invoice_0": "KGRNL/26/IHS/250",
+            "date_0": "2026-12-01", "net_0": "55000.00", "vat_0": "4125.00", "value_0": "",
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        invoice = Invoice.objects.get(number="KGRNL/26/IHS/250")
+        self.assertFalse(invoice.over_limit)
+        po = PO.objects.with_totals().get(pk=po.pk)
+        self.assertEqual(po.used, Decimal("1000000.00"))
+        self.assertEqual(po.balance, Decimal("0.00"))
 
     def test_capture_needs_po_value_for_a_new_po(self):
         self.client.force_login(self.staff)

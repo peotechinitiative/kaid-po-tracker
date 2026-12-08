@@ -3,10 +3,11 @@
 Tracks purchase orders, their invoices and approve/decline decisions. Reads approval emails from
 Outlook (Microsoft 365) through Microsoft Graph. No AI service, no third-party platform.
 
-Used amount = sum of the invoices captured in the app (net + VAT as calculated by IHS). The old
-tracker sheet's amount used is kept for reference and is not added again, so an invoice already
-counted there cannot be deducted twice. Balance = PO value - used. Both are always calculated,
-never typed. Each invoice reduces the balance until the PO is exhausted.
+Used amount = the higher of the old tracker sheet's amount used and the invoices captured in the
+app (net + VAT as calculated by IHS). Invoices count against the old figure first: while they are
+inside the amount already used the balance does not move; once they pass it, each extra invoice
+reduces the balance until the PO is exhausted. Balance = PO value - used. Both are always
+calculated, never typed.
 
 > Status: running locally. The web app, Excel export/import, Add PO page and invoice tracking are in use;
 > the email reader and sheet importer have passing tests (`python -m unittest tracker.tests_mailparse`,

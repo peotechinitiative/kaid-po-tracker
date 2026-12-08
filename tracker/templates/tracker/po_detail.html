@@ -9,7 +9,7 @@
 <div class="card"><b>Status</b><form method="post" class="row">{% csrf_token %}<input type="hidden" name="action" value="status">
 <select name="status">{% for v,l in statuses %}<option value="{{ v }}" {% if po.status == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
 <input name="note" placeholder="Note (optional)" style="flex:1"><button class="p">Set status</button></form></div>
-<div class="card"><b>Invoices</b><div class="mu">Used and balance are calculated from the invoices below. The old tracker sheet's amount used (₦{{ po.opening_used|floatformat:2 }}) is kept for reference only and is not added again.</div>
+<div class="card"><b>Invoices</b><div class="mu">Used starts from the old tracker sheet's amount used (₦{{ po.opening_used|floatformat:2 }}). Invoices captured here (₦{{ po.invoiced_total|floatformat:2 }}) count against that figure first; only invoices beyond it reduce the balance.</div>
 <div class="wrap"><table style="min-width:600px"><thead><tr><th>Invoice</th><th>Date</th><th class="n">Net</th><th class="n">VAT</th><th class="n">Total</th><th class="n">Sites</th><th></th></tr></thead><tbody>
 {% for i in invoices %}<tr><td><a href="{% url 'invoice_detail' i.pk %}">{{ i.number }}</a>{% if i.over_limit %} <span class="neg">(over limit)</span>{% endif %}</td><td>{{ i.date|default:"" }}</td><td class="n">{{ i.net|floatformat:2 }}</td><td class="n">{{ i.vat|floatformat:2 }}</td><td class="n">{{ i.total|floatformat:2 }}</td><td class="n">{{ i.sites.count }}</td>
 <td>{% if user.is_staff %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="delete_invoice"><input type="hidden" name="invoice" value="{{ i.pk }}"><button>Delete</button></form>{% endif %}</td></tr>

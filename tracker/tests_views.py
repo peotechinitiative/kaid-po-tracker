@@ -33,6 +33,21 @@ def invoice_table_bytes():
     return buf.getvalue()
 
 
+def csv_workbook_bytes():
+    """The same tracker layout as workbook_bytes(), exported as CSV."""
+    return (
+        ",Project,PO,Value,Entity,Used,X,Date\r\n"
+        ",GEM ATP,PO-9001,1000,NG,0,,01/02/2026\r\n"
+    ).encode("utf-8")
+
+
+def csv_invoice_bytes():
+    return (
+        "PO Number,Invoice No,Date,Net,VAT,Total\r\n"
+        "PO-NG010035963,KGRNL/26/IHS/250,2026-12-01,55000,4125,59125\r\n"
+    ).encode("utf-8")
+
+
 class TrackerViewTests(TestCase):
     def setUp(self):
         self.staff = get_user_model().objects.create_user("tester", password="pw", is_staff=True)
@@ -163,10 +178,33 @@ class TrackerViewTests(TestCase):
         self.client.post(reverse("import_xlsx"), {"action": "confirm"})
         self.assertEqual(PO.objects.filter(number="PO-9001").count(), 1)
 
+    def test_import_accepts_csv(self):
+        self.client.force_login(self.staff)
+        upload = SimpleUploadedFile("tracker.csv", csv_workbook_bytes(), content_type="text/csv")
+        resp = self.client.post(reverse("import_xlsx"), {"file": upload})
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "PO-9001")
+        self.client.post(reverse("import_xlsx"), {"action": "confirm"})
+        self.assertTrue(PO.objects.filter(number="PO-9001").exists())
+
+    def test_import_refuses_other_files(self):
+        self.client.force_login(self.staff)
+        upload = SimpleUploadedFile("notes.docx", b"not a sheet")
+        resp = self.client.post(reverse("import_xlsx"), {"file": upload})
+        self.assertRedirects(resp, reverse("import_xlsx"))
+
     # ---- capture a PDF / scan / spreadsheet ---------------------------------
 
     def test_capture_requires_login(self):
         self.assertEqual(self.client.get(reverse("capture")).status_code, 302)
+
+    def test_capture_reads_a_csv_invoice(self):
+        self.client.force_login(self.staff)
+        upload = SimpleUploadedFile("invoices.csv", csv_invoice_bytes(), content_type="text/csv")
+        resp = self.client.post(reverse("capture"), {"file": upload})
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "KGRNL/26/IHS/250")
+        self.assertContains(resp, "59125.00")
 
     def _upload_invoice(self):
         upload = SimpleUploadedFile(

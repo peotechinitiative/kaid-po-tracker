@@ -5,7 +5,8 @@ Supported inputs
 * PDF with a text layer (born-digital) - read directly, exact
 * PDF that is a scan (CamScanner, phone photo) - rendered here and OCR'd
 * images (jpg / png / webp / bmp / tiff) - OCR'd
-* xlsx workbooks - either one labelled invoice, or a table of invoices
+* workbooks (.xlsx / .xlsm / .xls) and .csv - either one labelled invoice, or
+  a table of invoices
 
 OCR is embedded. ``rapidocr-onnxruntime`` ships its detection and recognition
 models inside the wheel, so there is no Tesseract binary, no language pack and
@@ -33,7 +34,7 @@ OCR_MIN_SCORE = 0.30   # drop OCR boxes the engine itself does not believe
 
 PDF_EXTS = {".pdf"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
-SHEET_EXTS = {".xlsx", ".xlsm"}
+SHEET_EXTS = {".xlsx", ".xlsm", ".xls", ".csv"}
 ALLOWED_EXTS = PDF_EXTS | IMAGE_EXTS | SHEET_EXTS
 
 
@@ -46,8 +47,11 @@ class UnsupportedDocument(ValueError):
 # --------------------------------------------------------------------------- #
 
 # PO numbers: PO-NG010035963, PO NG/010035963, and the bare NG010035963.
-_PO_RE = re.compile(r"PO[\s\-/]?NG[\s\-/]?(\d{8,})", re.I)
-_NG_RE = re.compile(r"(?<![A-Z0-9])NG(\d{8,})(?!\d)", re.I)
+# The base number is always 9 digits. Capping at 9 matters: OCR glues the next
+# table column onto the PO ("PO-NG04003776543850712...") and the old greedy
+# pattern swallowed every digit into one impossible PO number.
+_PO_RE = re.compile(r"PO[\s\-/]?NG[\s\-/]?(\d{9})", re.I)
+_NG_RE = re.compile(r"(?<![A-Z0-9])NG[\s\-/]?(\d{9})", re.I)
 
 # IHS invoice numbers look like KGRNL/26/IHS/250. Text is flattened first, so a
 # number split across two OCR lines ("KGRNL/26/IH" + "S/250") is still found.
@@ -82,14 +86,19 @@ def normalise_po(raw: str) -> str:
     """
     if not raw:
         return ""
-    flat = re.sub(r"\s+", "", str(raw))
-    m = _PO_RE.search(flat)
+    text = str(raw)
+    # Prefer a line where the PO number stands alone (born-digital PDFs and
+    # clean OCR put it on its own line); only then flatten, because halving
+    # lines can merge the neighbouring column's digits into the number.
+    for line in text.splitlines():
+        m = _PO_RE.search(re.sub(r"\s+", "", line)) or _NG_RE.search(re.sub(r"\s+", "", line))
+        if m:
+            return f"PO-NG{m.group(1)}"
+    flat = re.sub(r"\s+", "", text)
+    m = _PO_RE.search(flat) or _NG_RE.search(flat)
     if m:
         return f"PO-NG{m.group(1)}"
-    m = _NG_RE.search(flat)
-    if m:
-        return f"PO-NG{m.group(1)}"
-    return str(raw).strip().upper()
+    return text.strip().upper()
 
 
 def _flat(*parts: str) -> str:
@@ -224,6 +233,13 @@ def _infer_amounts(values):
     total = distinct[-1]
     best = None  # (score, net, vat)
     pool = set(distinct)
+    # Sometimes OCR loses the net/subtotal line but keeps the VAT line. A value
+    # that is 7.5% of (total - value) is the VAT, so the net is derivable.
+    for vat in distinct[:-1]:
+        net = total - vat
+        if net > 0 and abs(vat / net - Decimal("0.075")) < Decimal("0.0015"):
+            return net, vat, total
+
     for net in distinct[:-1]:
         vat = total - net
         if vat <= 0:
@@ -319,7 +335,7 @@ def read_pdf(data: bytes):
         else:
             lines.extend(ocr_image(page.get_pixmap(dpi=OCR_DPI).tobytes("png")))
             ocr_pages += 1
-        if _complete(analyse(lines)):
+        if _complete(analyse(lines)) and _has_trusted_total(lines):
             break
     if ocr_pages and text_pages:
         method = "pdf+ocr"
@@ -330,14 +346,13 @@ def read_pdf(data: bytes):
     return lines, method, pages
 
 
-def read_workbook(data: bytes):
+def read_workbook(name: str, data: bytes):
     """Return (lines, table_items). Table items win when a header row is found."""
-    from openpyxl import load_workbook
+    from .importer import sheet_rows
 
-    wb = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     lines, tables = [], []
-    for ws in wb.worksheets:
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+    for sheet in sheet_rows(name, data):
+        rows = [list(r) for r in sheet]
         head = _find_header(rows)
         if head:
             index, cols = head
@@ -489,6 +504,33 @@ def _complete(result) -> bool:
                 and Decimal(result["total"] or "0") > 0)
 
 
+# Phrases that introduce the invoice's grand total, as opposed to a column
+# header ("Total cost (NET)") repeated on every row.
+_TOTAL_LABEL_RE = re.compile(
+    r"total\s*invoice|invoice\s*total|grand\s*total|amount\s*due|total\s*amount|total\s*incl",
+    re.I)
+
+
+def _has_trusted_total(lines) -> bool:
+    """True when the lines contain a labelled total that is not a row amount.
+
+    A sideways site schedule repeats the per-site amount (80,000.00) dozens of
+    times and only prints the real total on the last page, so presence of a
+    "total" header is not enough to stop reading. Require the label *and* a
+    largest amount that is not also the most frequent amount.
+    """
+    from collections import Counter
+
+    text = "\n".join(lines)
+    if not _TOTAL_LABEL_RE.search(re.sub(r"\s+", " ", text)):
+        return False
+    values = _money_tokens(text)
+    if not values:
+        return False
+    counts = Counter(values)
+    return max(counts) != counts.most_common(1)[0][0]
+
+
 def scan_document(name: str, data: bytes):
     """Read one uploaded document.
 
@@ -498,7 +540,7 @@ def scan_document(name: str, data: bytes):
     """
     ext = Path(str(name)).suffix.lower()
     if ext not in ALLOWED_EXTS:
-        raise UnsupportedDocument("Only PDF, image or Excel files can be read.")
+        raise UnsupportedDocument("Only PDF, image, Excel or CSV files can be read.")
     if not data:
         raise UnsupportedDocument("That file is empty.")
 
@@ -511,7 +553,7 @@ def scan_document(name: str, data: bytes):
         lines, method = ocr_image(data), "ocr"
         items = [analyse(lines)]
     else:
-        lines, tables = read_workbook(data)
+        lines, tables = read_workbook(name, data)
         method = "spreadsheet-table" if tables else "spreadsheet"
         items = tables or [analyse(lines)]
 

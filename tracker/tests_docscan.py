@@ -41,6 +41,15 @@ class InvoiceTextTests(SimpleTestCase):
         for raw in ("PO-NG010035963", "po ng 010035963", "PO/NG/010035963", "NG010035963"):
             self.assertEqual(docscan.normalise_po(raw), "PO-NG010035963")
 
+    def test_po_number_does_not_swallow_the_next_table_column(self):
+        # Real OCR from a sideways IHS invoice: the PO number ran straight into
+        # the access-reference digits of the column beside it.
+        glued = "PO-NG04003776543850712059330025873348361649803"
+        self.assertEqual(docscan.normalise_po(glued), "PO-NG040037765")
+        item = docscan.analyse(["IHS Purchase Order Number", "PO-NG040037765",
+                                "IHSREF/261012075801", "80,000.00"])
+        self.assertEqual(item["po_number"], "PO-NG040037765")
+
     def test_missing_po_is_a_warning_not_a_crash(self):
         item = docscan.analyse(["Invoice 123", "1,000.00"])
         self.assertEqual(item["po_number"], "")
@@ -51,6 +60,16 @@ class InvoiceTextTests(SimpleTestCase):
         self.assertEqual(item["net"], "100000.00")
         self.assertEqual(item["vat"], "7500.00")
         self.assertEqual(item["total"], "107500.00")
+
+    def test_net_is_derived_when_ocr_loses_the_subtotal_but_keeps_vat(self):
+        # Real OCR from a sideways site schedule: the 3,360,000.00 subtotal line
+        # was missed entirely, leaving only the VAT and the grand total.
+        item = docscan.analyse(["PO-NG040037765", "KGRNL/26/INT/236",
+                                "80,000.00", "252,000.00", "VAT @7.5",
+                                "Total invoice", "3,612,000.00"])
+        self.assertEqual(item["net"], "3360000.00")
+        self.assertEqual(item["vat"], "252000.00")
+        self.assertEqual(item["total"], "3612000.00")
 
     def test_invoice_without_vat(self):
         item = docscan.analyse(["PO-NG010035963", "KGRNL/26/INT/239", "165,000.00"])
@@ -120,6 +139,18 @@ class SpreadsheetTests(SimpleTestCase):
         self.assertEqual(item["invoice_number"], "KGRNL/26/IHS/250")
         self.assertEqual(item["total"], "59125.00")
 
+    def test_csv_table_of_invoices(self):
+        data = (
+            "PO Number,Invoice No,Date,Net,VAT,Total\r\n"
+            "PO-NG010035963,KGRNL/26/IHS/250,2026-12-01,55000,4125,59125\r\n"
+        ).encode("utf-8")
+        result = docscan.scan_document("invoices.csv", data)
+        self.assertEqual(result["method"], "spreadsheet-table")
+        item = result["items"][0]
+        self.assertEqual(item["po_number"], "PO-NG010035963")
+        self.assertEqual(item["date"], "2026-12-01")
+        self.assertEqual(item["total"], "59125.00")
+
     def test_unsupported_extension_is_refused(self):
         with self.assertRaises(docscan.UnsupportedDocument):
             docscan.scan_document("notes.docx", b"hello")
@@ -143,6 +174,42 @@ class PdfTests(SimpleTestCase):
         item = result["items"][0]
         self.assertEqual(item["po_number"], "PO-NG010035963")
         self.assertEqual(item["total"], "59125.00")
+
+    def test_multipage_site_schedule_is_read_to_its_total(self):
+        try:
+            import pymupdf
+        except ImportError:  # pragma: no cover
+            self.skipTest("pymupdf not installed")
+        # Page 1 is a site schedule: every row is 80,000, no grand total yet.
+        # The real total is only printed on page 2, so stopping after page 1
+        # would record 80,000 as the invoice total (the bug this guards).
+        doc = pymupdf.open()
+        first = doc.new_page()
+        for i, line in enumerate([
+            "IHS Purchase Order Number PO-NG040037765",
+            "Kaid Invoice Number KGRNL/26/INT/236",
+            "Invoice Date 23 Nov 2026",
+            "IHS_LAG_0934 IHSREF/261012075801 80,000.00",
+            "IHS_LAG_084A IHSREF/261013074350 80,000.00",
+            "IHS_LAG_102A IHSREF/261014063358 80,000.00",
+        ]):
+            first.insert_text((60, 72 + i * 16), line)
+        second = doc.new_page()
+        for i, line in enumerate([
+            "IHS_LAG_1017A IHSREF/261021064302 80,000.00",
+            "Sub Total 3,360,000.00",
+            "VAT @ 7.5 252,000.00",
+            "Total invoice 3,612,000.00",
+        ]):
+            second.insert_text((60, 72 + i * 16), line)
+
+        result = docscan.scan_document("schedule.pdf", doc.tobytes())
+        self.assertEqual(result["pages"], 2)
+        item = result["items"][0]
+        self.assertEqual(item["po_number"], "PO-NG040037765")
+        self.assertEqual(item["net"], "3360000.00")
+        self.assertEqual(item["vat"], "252000.00")
+        self.assertEqual(item["total"], "3612000.00")
 
     def test_scanned_pdf_goes_through_ocr(self):
         try:

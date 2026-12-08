@@ -30,11 +30,12 @@ invoices; other users are blocked from over-invoicing.
   balance are always calculated.
 - **Export to Excel**: the button on the purchase-order list downloads the currently filtered list as an
   `.xlsx` workbook (PO details, amounts, status, date, note and a live-PO totals row).
-- **Import** (staff only, `/import/`): upload an existing tracker workbook, preview the parsed rows, then
-  confirm. PO numbers already in the tracker are skipped; parsing problems are listed before you commit.
-  The `import_xlsx` management command still works as a CLI fallback.
+- **Import** (staff only, `/import/`): upload an existing tracker workbook — `.xlsx`, `.xlsm`, legacy
+  `.xls`, or a `.csv` export — preview the parsed rows, then confirm. PO numbers already in the tracker
+  are skipped; parsing problems are listed before you commit. The `import_xlsx` management command still
+  works as a CLI fallback.
 - **Capture** (`/capture/`): drop in an invoice or purchase order — PDF, a scan/photo (JPG/PNG), or an
-  Excel workbook. The app reads it and previews what it found: if the PO is already in the tracker the
+  Excel/CSV file. The app reads it and previews what it found: if the PO is already in the tracker the
   invoice is attached to it; if the PO is unknown it is created first. Nothing is saved until you press
   Confirm, because OCR can misread a digit. Scanned PDFs are read with OCR built into the app (ONNX models
   inside the `rapidocr-onnxruntime` wheel — no Tesseract or system install), roughly 5–12 s per page.

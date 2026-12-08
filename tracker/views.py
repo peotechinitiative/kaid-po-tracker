@@ -21,7 +21,7 @@ from openpyxl.utils import get_column_letter
 
 from .docscan import ALLOWED_EXTS, UnsupportedDocument, normalise_po, scan_document
 from .forms import POForm
-from .importer import parse_workbook
+from .importer import IMPORT_EXTS, parse_document
 from .models import PO, Finding, Invoice
 
 MAX_IMPORT_BYTES = 20 * 1024 * 1024
@@ -238,7 +238,7 @@ def import_xlsx(request):
     if request.method == "POST" and request.POST.get("action") == "confirm":
         saved = request.session.get("import_preview")
         if not saved:
-            messages.error(request, "That import preview expired. Upload the workbook again.")
+            messages.error(request, "That import preview expired. Upload the file again.")
             return redirect("import_xlsx")
         made = skipped = failed = 0
         for item in saved["items"]:
@@ -262,21 +262,21 @@ def import_xlsx(request):
     if request.method == "POST":
         upload = request.FILES.get("file")
         if not upload:
-            messages.error(request, "Choose a workbook (.xlsx) to upload.")
+            messages.error(request, "Choose a workbook or CSV to upload.")
             return redirect("import_xlsx")
-        if not upload.name.lower().endswith(".xlsx"):
-            messages.error(request, "Only .xlsx workbooks can be imported.")
+        if Path(upload.name).suffix.lower() not in IMPORT_EXTS:
+            messages.error(request, "Use an .xlsx, .xlsm, .xls or .csv file.")
             return redirect("import_xlsx")
         if upload.size > MAX_IMPORT_BYTES:
-            messages.error(request, "That workbook is larger than 20 MB.")
+            messages.error(request, "That file is larger than 20 MB.")
             return redirect("import_xlsx")
         try:
-            items, problems = parse_workbook(upload)
-        except Exception as exc:  # openpyxl raises several different errors for bad files
-            messages.error(request, f"That workbook could not be read: {exc}")
+            items, problems = parse_document(upload.name, upload.read())
+        except Exception as exc:  # broken workbook, missing xlrd, bad CSV
+            messages.error(request, f"That file could not be read: {exc}")
             return redirect("import_xlsx")
         if len(items) > MAX_IMPORT_ROWS:
-            messages.error(request, f"That workbook has {len(items)} rows; the limit is {MAX_IMPORT_ROWS}.")
+            messages.error(request, f"That file has {len(items)} rows; the limit is {MAX_IMPORT_ROWS}.")
             return redirect("import_xlsx")
 
         existing = {n.lower() for n in PO.objects.filter(
@@ -331,10 +331,10 @@ def capture(request):
     if request.method == "POST":
         upload = request.FILES.get("file")
         if not upload:
-            messages.error(request, "Choose a PDF, image or Excel file to read.")
+            messages.error(request, "Choose a PDF, image, Excel or CSV file to read.")
             return redirect("capture")
         if Path(upload.name).suffix.lower() not in ALLOWED_EXTS:
-            messages.error(request, "Unsupported file type. Use PDF, JPG, PNG or XLSX.")
+            messages.error(request, "Unsupported file type. Use PDF, JPG, PNG, XLSX/XLS or CSV.")
             return redirect("capture")
         if upload.size > MAX_DOC_BYTES:
             messages.error(request, "That file is larger than 40 MB.")

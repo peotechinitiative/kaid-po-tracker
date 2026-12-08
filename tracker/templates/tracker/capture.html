@@ -32,10 +32,10 @@
 </form>
 {% if text %}<details class="card"><summary>Text read from the document</summary><pre style="white-space:pre-wrap;font-size:12px;margin:8px 0 0">{{ text }}</pre></details>{% endif %}
 {% else %}
-<p class="mu">Upload an invoice or purchase order as a PDF, a scan or photo (JPG/PNG), or an Excel workbook. If the PO on the document is already in the tracker the invoice is added to it; if the PO is new it is created first. Scans are read with OCR built into the app, so allow a few seconds per page. You will always see a preview before anything is saved.</p>
+<p class="mu">Upload an invoice or purchase order as a PDF, a scan or photo (JPG/PNG), or an Excel/CSV file. If the PO on the document is already in the tracker the invoice is added to it; if the PO is new it is created first. Scans are read with OCR built into the app, so allow a few seconds per page. You will always see a preview before anything is saved.</p>
 <form method="post" enctype="multipart/form-data" class="card formgrid" id="capture-form">
 {% csrf_token %}
-<div class="field"><label for="id_file">Document</label><input type="file" name="file" id="id_file" accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xlsm" required><div class="mu">PDF, JPG, PNG or XLSX. Maximum 40 MB.</div></div>
+<div class="field"><label for="id_file">Document</label><input type="file" name="file" id="id_file" accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xlsm,.xls,.csv" required><div class="mu">PDF, JPG, PNG, XLSX/XLS or CSV. Maximum 40 MB.</div></div>
 <div class="actions"><button class="p" id="capture-go">Read document</button><a class="btn" href="/">Cancel</a><span class="mu" id="capture-busy" hidden>Reading the document&hellip; a scanned page takes a few seconds.</span></div>
 </form>
 <script>

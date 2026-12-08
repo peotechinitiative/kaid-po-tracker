@@ -32,6 +32,38 @@ class TrackerViewTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.content, b"ok")
 
+    def test_manifest_is_public_and_installable(self):
+        resp = self.client.get(reverse("manifest"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Type"], "application/manifest+json")
+        data = resp.json()
+        self.assertEqual(data["start_url"], "/")
+        self.assertEqual(data["display"], "standalone")
+        sizes = {icon["sizes"] for icon in data["icons"]}
+        self.assertIn("192x192", sizes)
+        self.assertIn("512x512", sizes)
+        self.assertTrue(any(icon.get("purpose") == "maskable" for icon in data["icons"]))
+
+    def test_service_worker_is_served_from_root_with_version(self):
+        resp = self.client.get(reverse("service_worker"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Type"], "application/javascript")
+        self.assertEqual(resp["Service-Worker-Allowed"], "/")
+        body = resp.content.decode()
+        self.assertNotIn("__VERSION__", body)
+        self.assertIn('const VERSION = "1.1.0"', body)
+
+    def test_offline_page_is_public(self):
+        resp = self.client.get(reverse("offline"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "You're offline")
+
+    def test_base_page_links_the_manifest(self):
+        self.client.force_login(self.staff)
+        resp = self.client.get(reverse("po_list"))
+        self.assertContains(resp, 'rel="manifest"')
+        self.assertContains(resp, "/static/images/pwa-192.png")
+
     def test_add_po_creates_and_redirects(self):
         self.client.force_login(self.staff)
         resp = self.client.post(reverse("po_add"), {

@@ -1,0 +1,23 @@
+{% load static %}<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Offline — PO Tracker</title>
+<meta name="theme-color" content="#1f5fbf">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b2430;--mu:#64707f;--bd:#dde2e8;--ac:#1f5fbf}
+@media(prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1b222b;--tx:#e8ecf1;--mu:#94a0ae;--bd:#2c3744;--ac:#6ea3f0;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;
+background:var(--bg);color:var(--tx);font:14px/1.5 Arial,Helvetica,sans-serif;text-align:center}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:28px 24px;max-width:380px;width:100%}
+img{height:52px;width:auto;background:#fff;border-radius:6px;padding:4px 8px;margin-bottom:18px}
+h1{font-size:18px;margin:0 0 8px}
+p{color:var(--mu);margin:0 0 20px}
+button{font:inherit;cursor:pointer;background:var(--ac);color:#fff;border:0;border-radius:8px;padding:10px 18px}
+</style></head><body>
+<div class="card">
+  <img src="{% static 'images/kaid-logo.jpg' %}" alt="KAID Global Resources Nig. Ltd.">
+  <h1>You're offline</h1>
+  <p>The PO Tracker needs a connection to load purchase orders and invoices. Reconnect and try again.</p>
+  <button onclick="location.reload()">Try again</button>
+</div>
+</body></html>

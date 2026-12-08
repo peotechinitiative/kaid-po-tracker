@@ -33,6 +33,15 @@ invoices; other users are blocked from over-invoicing.
 - **Import** (staff only, `/import/`): upload an existing tracker workbook, preview the parsed rows, then
   confirm. PO numbers already in the tracker are skipped; parsing problems are listed before you commit.
   The `import_xlsx` management command still works as a CLI fallback.
+- **Install as an app (PWA)**: open the site in Chrome/Edge and click the install icon in the address bar,
+  or on Android/iOS use the browser menu → "Add to Home screen". It launches full-screen with the KAID
+  icon, and static files are cached so the shell opens instantly. PO data is never cached — it always
+  comes from the server, so a shared device can't show one user's data to another. Offline shows a
+  branded "You're offline" page instead of a browser error.
+
+  The service worker is served from `/sw.js` (root scope) and its cache name comes from
+  `APP_VERSION` in `config/settings.py` — **bump that value when you deploy** so clients drop stale
+  assets. Install prompts only appear over HTTPS (or localhost).
 
 ## 2. Connect Outlook (company mailbox)
 Ask your IT admin (or do it yourself if you have rights) to create an app registration in Microsoft Entra:

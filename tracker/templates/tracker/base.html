@@ -1,5 +1,13 @@
 {% load static %}<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PO Tracker</title>
+<meta name="theme-color" content="#1f5fbf">
+<link rel="manifest" href="{% url 'manifest' %}">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="PO Tracker">
+<link rel="apple-touch-icon" href="{% static 'images/pwa-180.png' %}">
+<link rel="icon" type="image/png" sizes="192x192" href="{% static 'images/pwa-192.png' %}">
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--tx:#1b2430;--mu:#64707f;--bd:#dde2e8;--ac:#1f5fbf;--ok:#17803d;--no:#c0392b;--wa:#b7791f}
 @media(prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1b222b;--tx:#e8ecf1;--mu:#94a0ae;--bd:#2c3744;--ac:#6ea3f0;--ok:#4cc27a;--no:#ef7b6e;--wa:#e0b25a;color-scheme:dark}}
@@ -33,4 +41,12 @@ th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--bd);white-s
 </style></head><body>
 <nav><a class="brand" href="/"><img src="{% static 'images/kaid-logo.jpg' %}" alt="KAID Global Resources Nig. Ltd."></a><a href="/">Purchase orders</a><a href="{% url 'po_add' %}">Add PO</a><a href="/review/">Email review</a>{% if user.is_staff %}<a href="{% url 'import_xlsx' %}">Import</a><a href="/admin/">Admin</a>{% endif %}
 {% if user.is_authenticated %}<form method="post" action="/logout/">{% csrf_token %}<button>Sign out ({{ user.username }})</button></form>{% endif %}</nav>
-<main>{% for m in messages %}<div class="msg {{ m.tags }}">{{ m }}</div>{% endfor %}{% block body %}{% endblock %}</main></body></html>
+<main>{% for m in messages %}<div class="msg {{ m.tags }}">{{ m }}</div>{% endfor %}{% block body %}{% endblock %}</main>
+<script>
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("{% url 'service_worker' %}", { scope: "/" }).catch(function () {});
+  });
+}
+</script>
+</body></html>

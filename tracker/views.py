@@ -1,15 +1,19 @@
 import io
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.models import Q
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.templatetags.static import static
 from django.utils import timezone
 from django.utils.dateparse import parse_date
+from django.views.decorators.http import require_GET
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -30,6 +34,58 @@ def healthz(request):
     except DatabaseError:
         return HttpResponse("database unavailable", status=503, content_type="text/plain")
     return HttpResponse("ok", content_type="text/plain")
+
+
+@require_GET
+def offline(request):
+    """Static shell shown by the service worker when the network is gone."""
+    return render(request, "tracker/offline.html")
+
+
+@require_GET
+def manifest(request):
+    """Web app manifest: lets the tracker install as a standalone app."""
+    return JsonResponse(
+        {
+            "id": "/",
+            "name": "PO Tracker — KAID Global Resources",
+            "short_name": "PO Tracker",
+            "description": "Purchase orders, invoices and approval decisions.",
+            "lang": "en",
+            "dir": "ltr",
+            "start_url": "/",
+            "scope": "/",
+            "display": "standalone",
+            "display_override": ["standalone", "minimal-ui"],
+            "orientation": "any",
+            "background_color": "#f6f7f9",
+            "theme_color": "#1f5fbf",
+            "categories": ["business", "productivity"],
+            "icons": [
+                {"src": static("images/pwa-192.png"), "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                {"src": static("images/pwa-512.png"), "sizes": "512x512", "type": "image/png", "purpose": "any"},
+                {"src": static("images/pwa-maskable-512.png"), "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+            ],
+            "shortcuts": [
+                {"name": "Purchase orders", "url": "/"},
+                {"name": "Add PO", "url": "/po/add/"},
+                {"name": "Email review", "url": "/review/"},
+            ],
+        },
+        content_type="application/manifest+json",
+        json_dumps_params={"indent": 2},
+    )
+
+
+@require_GET
+def service_worker(request):
+    """Serve sw.js from the site root so its scope covers the whole app."""
+    path = Path(settings.BASE_DIR) / "tracker" / "static" / "js" / "sw.js"
+    body = path.read_text(encoding="utf-8").replace("__VERSION__", settings.APP_VERSION)
+    response = HttpResponse(body, content_type="application/javascript")
+    response["Service-Worker-Allowed"] = "/"
+    response["Cache-Control"] = "no-cache, must-revalidate"
+    return response
 
 
 def _filtered_rows(request):

@@ -293,6 +293,7 @@ _FIELD_LABELS = {
     ),
     "invoice_number": (
         "invoice number", "invoice no", "invoice#", "inv number", "inv no", "inv#", "inv",
+        "invoke number", "invoicing number", "invoicing",
     ),
     "date": (
         "invoice date", "inv date", "date of invoice", "billing date", "date",
@@ -312,7 +313,7 @@ _FIELD_LABELS = {
 def _label_pattern(label: str) -> str:
     words = [word for word in label.split() if word]
     return (r"(?<![A-Za-z0-9])"
-            + r"[\s.:#/\-]*".join(re.escape(word) for word in words)
+            + r"[\s.:#/@\-]*".join(re.escape(word) for word in words)
             + r"(?![A-Za-z0-9])")
 
 
@@ -329,6 +330,16 @@ _INVOICE_BAD_WORDS = {"number", "no", "date", "total", "amount", "invoice", "inv
 
 def _line_has_label(line: str) -> bool:
     return any(rx.search(line) for pairs in _LABEL_RES.values() for _label, rx in pairs)
+
+
+_FOLLOW_ON_VALUE_WORDS = {"total", "subtotal", "sub", "amount"}
+
+
+def _may_follow_on(field: str, label: str) -> bool:
+    if field in ("po_number", "invoice_number"):
+        return True
+    words = [word for word in re.split(r"[^A-Za-z0-9]+", label.lower()) if word]
+    return bool(words) and words[-1] in _FOLLOW_ON_VALUE_WORDS
 
 
 _TABLE_HEADER_WORDS = {
@@ -437,10 +448,20 @@ def _labelled_value(lines, field: str, kind: str):
                 if first and not (stripped[0] in ":#-" or any(ch.isdigit() for ch in first.group(0))):
                     continue
             value = _tail_value(tail, kind, field, label, match)
-            if value is None and kind in ("text", "date") and index + 1 < len(lines):
-                following = lines[index + 1].strip()
-                if following and not _line_has_label(following):
-                    value = _tail_value(following, kind, field, label, None)
+            label_has_rate = any(ch.isdigit() for ch in label) or "@" in label
+            if value is None and kind in ("text", "date", "money") and not label_has_rate and _may_follow_on(field, label):
+                # Amounts sometimes sit on the line after their label:
+                # "Sub Total" / "25,000.00", "Total invoice" / "26,875.00", and
+                # for text: "Invoice No" / "KGRNL/25/IHS/087".
+                for offset in (1, 2, 3):
+                    if index + offset >= len(lines):
+                        break
+                    candidate = lines[index + offset].strip()
+                    if not candidate or _looks_like_table_header(candidate):
+                        continue
+                    value = _tail_value(candidate, kind, field, label, None)
+                    if value is not None:
+                        break
             if value is not None:
                 return value
     return None

@@ -37,6 +37,10 @@ class POForm(forms.ModelForm):
         number = self.cleaned_data["number"].strip()
         if not number:
             raise forms.ValidationError("Enter the PO number.")
-        if PO.objects.filter(number__iexact=number).exists():
+        existing = PO.objects.filter(number__iexact=number).first()
+        if existing:
+            if existing.is_archived:
+                raise forms.ValidationError(
+                    "A purchase order with this number is archived. Restore it from the Archive page.")
             raise forms.ValidationError("A purchase order with this number already exists.")
         return number

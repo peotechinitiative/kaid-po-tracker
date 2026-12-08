@@ -6,6 +6,14 @@
 <div class="c"><span class="mu">Balance</span><b {% if po.balance < 0 %}class="neg"{% endif %}>₦{{ po.balance|floatformat:2 }}</b></div></div>
 {% if po.balance < 0 %}<div class="msg error">Over the PO value by ₦{{ po.balance|floatformat:2 }}.</div>{% endif %}
 {% if warn_declined %}<div class="msg error">This PO is {{ po.get_status_display|lower }} but has invoices.</div>{% endif %}
+{% if archived %}
+<div class="msg error">This PO is archived and is excluded from the dashboard, search and totals.{% if po.archived_by %} Archived by {{ po.archived_by.username }}{% endif %}{% if po.archived_at %} on {{ po.archived_at|date:"d M Y H:i" }}{% endif %}.</div>
+<div class="card"><b>Archived</b><div class="mu">Invoices, sites and expenses are all still here. Restore it to use it again.</div>
+<form method="post" class="row">{% csrf_token %}<input type="hidden" name="action" value="restore"><button class="p">Restore this PO</button></form></div>
+{% else %}
+<div class="card"><b>Archive this PO</b><div class="mu">Soft-delete: it disappears from the dashboard, search and totals, but its invoices, sites and expenses are kept and it can be restored from the Archive page.</div>
+<form method="post" class="row">{% csrf_token %}<input type="hidden" name="action" value="archive"><button>Archive</button></form></div>
+{% endif %}
 <div class="card"><b>Status</b><form method="post" class="row">{% csrf_token %}<input type="hidden" name="action" value="status">
 <select name="status">{% for v,l in statuses %}<option value="{{ v }}" {% if po.status == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
 <input name="note" placeholder="Note (optional)" style="flex:1"><button class="p">Set status</button></form></div>
@@ -14,7 +22,7 @@
 {% for i in invoices %}<tr><td><a href="{% url 'invoice_detail' i.pk %}">{{ i.number }}</a>{% if i.over_limit %} <span class="neg">(over limit)</span>{% endif %}</td><td>{{ i.date|default:"" }}</td><td class="n">{{ i.net|floatformat:2 }}</td><td class="n">{{ i.vat|floatformat:2 }}</td><td class="n">{{ i.total|floatformat:2 }}</td><td class="n">{{ i.sites.count }}</td>
 <td>{% if user.is_staff %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="delete_invoice"><input type="hidden" name="invoice" value="{{ i.pk }}"><button>Delete</button></form>{% endif %}</td></tr>
 {% empty %}<tr><td colspan="7" class="mu">No invoices yet.</td></tr>{% endfor %}</tbody></table></div>
-{% if po.status == "declined" or po.status == "cancelled" %}<p class="mu">Invoices cannot be added to a {{ po.get_status_display|lower }} PO.</p>{% else %}
+{% if archived %}<p class="mu">This PO is archived. Restore it before adding invoices.</p>{% elif po.status == "declined" or po.status == "cancelled" %}<p class="mu">Invoices cannot be added to a {{ po.get_status_display|lower }} PO.</p>{% else %}
 <form method="post" class="row">{% csrf_token %}<input type="hidden" name="action" value="invoice"><input name="number" placeholder="Invoice no." required>
 <input name="date" type="date"><input name="net" inputmode="decimal" placeholder="Net amount" required><input name="vat" inputmode="decimal" placeholder="VAT (as calculated by IHS)"><button class="p">Add invoice</button></form>{% endif %}</div>
 <div class="card"><b>Decision history</b>{% for d in decisions %}<div class="mu">{{ d.created_at|date:"d M Y H:i" }} &middot; {{ d.decision }} &middot; {{ d.source }}{% if d.by %} &middot; {{ d.by.username }}{% endif %}{% if d.evidence %} &middot; &ldquo;{{ d.evidence }}&rdquo;{% endif %}{% if d.email and d.email.web_link %} &middot; <a href="{{ d.email.web_link }}" rel="noopener">open email</a>{% endif %}</div>{% empty %}<div class="mu">No decisions recorded.</div>{% endfor %}</div>

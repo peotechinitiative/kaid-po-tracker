@@ -23,8 +23,9 @@ python manage.py createsuperuser
 python manage.py import_xlsx "/path/to/RFI-GEM-RMS_PO_tracker.xlsx"   # optional: or use the Import page
 python manage.py runserver
 ```
-Add team members in /admin/ (Users). Staff users may add invoices that go over a PO's value and delete
-invoices; other users are blocked from over-invoicing.
+Add team members in /admin/ (Users). Staff users may add invoices that go over a PO's value, delete
+invoices and permanently delete an archived PO; other users are blocked from over-invoicing and from
+permanent deletion. Any signed-in user can archive or restore a PO.
 
 ## 1b. Using the tracker
 - **Add PO** (`/po/add/`, also linked from the toolbar): create a purchase order without opening the
@@ -39,11 +40,18 @@ invoices; other users are blocked from over-invoicing.
 - **Capture** (`/capture/`): drop in an invoice or purchase order — PDF, a scan/photo (JPG/PNG), or an
   Excel/CSV file. The app reads it and previews what it found: if the PO is already in the tracker the
   invoice is attached to it; if the PO is unknown it is created first. Nothing is saved until you press
-  Confirm, because OCR can misread a digit. Scanned PDFs are read with OCR built into the app (ONNX models
-  inside the `rapidocr-onnxruntime` wheel — no Tesseract or system install), roughly 5–12 s per page.
+  Confirm, because OCR can misread a digit. Fields are matched by their printed label (invoice number,
+  date, PO number, net/subtotal, VAT/tax, total), in any order, so a layout from another supplier still
+  imports; any field that cannot be found is left blank and marked "not found in this document" in the
+  preview. Site rows are attached only when a site table is actually detected (site id column plus an
+  amount); otherwise the invoice is saved with totals only and sites can be added on the invoice page.
+  Scanned PDFs are read with OCR built into the app (ONNX models inside the `rapidocr-onnxruntime` wheel —
+  no Tesseract or system install), roughly 5–12 s per page.
   Each invoice records the file name and a SHA-256 of the document, so the same file is flagged if it is
   uploaded twice. A second invoice is also skipped when its number is already on the PO, or when it covers
   exactly the same set of sites as an invoice already on that PO — the preview says so before you confirm.
+  Duplicate checks include archived POs, so an invoice already recorded before a PO was archived is still
+  caught.
 - **Invoice sites and expenses**: an IHS invoice lists one row per site. Capture rebuilds that sideways
   table from the scan and saves each row (IHS site id, customer, confirmation id, tech, allocation and RFI
   dates, audit/class, PO number, entity, PO qty, invoice number, currency, net amount, access ref, TQM
@@ -52,6 +60,11 @@ invoices; other users are blocked from over-invoicing.
   materials). The invoice page shows allocated vs invoice net, total expenses and margin; a missing site
   stands out as "left to allocate" rather than being silently lost. Add a site manually from the invoice
   page if a scan row was unreadable.
+- **Archive instead of delete**: the Archive button on a PO soft-deletes it — invoices, sites and expenses
+  are kept, but it disappears from the dashboard, search, export and totals. The **Archive** page
+  (`/archive/`) lists archived POs with who archived them and when; **Restore** brings one back exactly as
+  it was. **Delete for good** is available there to staff only and needs the PO number typed to confirm;
+  it removes the PO and cascades to its invoices, sites and expenses.
 - **Install as an app (PWA)**: open the site in Chrome/Edge and click the install icon in the address bar,
   or on Android/iOS use the browser menu → "Add to Home screen". It launches full-screen with the KAID
   icon, and static files are cached so the shell opens instantly. PO data is never cached — it always

@@ -8,8 +8,8 @@ admin.site.index_title = "KAID Global Resources ADMINISTRATION"
 
 @admin.register(PO)
 class POAdmin(admin.ModelAdmin):
-    list_display = ("number", "project", "entity", "value", "status")
-    list_filter = ("status", "project", "entity")
+    list_display = ("number", "project", "entity", "value", "status", "archived_at")
+    list_filter = ("status", "project", "entity", "archived_at")
     search_fields = ("number", "vendor")
 
 

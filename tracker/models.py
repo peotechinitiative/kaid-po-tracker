@@ -5,6 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import DecimalField, F, Sum, Value
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 
 ZERO = Decimal("0")
 MONEY = dict(max_digits=16, decimal_places=2)
@@ -15,6 +16,12 @@ class POQuerySet(models.QuerySet):
         return self.annotate(invoiced_sum=Coalesce(
             Sum(F("invoices__net") + F("invoices__vat"), output_field=DecimalField(**MONEY)),
             Value(ZERO), output_field=DecimalField(**MONEY)))
+
+    def alive(self):
+        return self.filter(archived_at__isnull=True)
+
+    def archived(self):
+        return self.filter(archived_at__isnull=False)
 
 
 class PO(models.Model):
@@ -39,6 +46,9 @@ class PO(models.Model):
     note = models.CharField(max_length=300, blank=True)
     kaid_figure = models.DecimalField(null=True, blank=True, help_text="Vendor's own invoiced figure, for reconciliation", **MONEY)
     created_at = models.DateTimeField(auto_now_add=True)
+    archived_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    archived_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                    on_delete=models.SET_NULL, related_name="archived_purchase_orders")
 
     objects = POQuerySet.as_manager()
 
@@ -48,6 +58,22 @@ class PO(models.Model):
 
     def __str__(self):
         return self.number
+
+    @property
+    def is_archived(self):
+        return self.archived_at is not None
+
+    def archive(self, user=None):
+        """Soft-delete: keep every invoice and site, but hide the PO from the tracker."""
+        self.archived_at = timezone.now()
+        self.archived_by = user if getattr(user, "is_authenticated", False) else None
+        self.save(update_fields=["archived_at", "archived_by"])
+
+    def restore(self):
+        """Undo archive(); the PO returns exactly as it was."""
+        self.archived_at = None
+        self.archived_by = None
+        self.save(update_fields=["archived_at", "archived_by"])
 
     @property
     def invoiced_total(self):

@@ -8,7 +8,7 @@ def process_email(email: Email):
     """Create findings for an email; auto-apply only when it is clearly safe."""
     sender_ok = email.sender.lower() in settings.APPROVER_EMAILS
     for f in analyse(email.subject, email.body):
-        po = PO.objects.filter(number__iexact=f["po"]).first()
+        po = PO.objects.alive().filter(number__iexact=f["po"]).first()
         if f["decision"] == "unclear":
             state, auto = Finding.State.IGNORED, False
         elif po and sender_ok and f["confidence"] == "high" and po.status == PO.Status.PENDING:

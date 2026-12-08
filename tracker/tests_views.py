@@ -451,6 +451,79 @@ class TrackerViewTests(TestCase):
         self.assertRedirects(resp, reverse("po_list"))
         self.assertFalse(po.invoices.exists())
 
+    # ---- archive / soft delete ---------------------------------------------
+
+    def test_archive_hides_po_from_dashboard_and_totals(self):
+        po = PO.objects.create(number="PO-ARC1", project="GEM ATP", value=Decimal("1000"))
+        Invoice.objects.create(po=po, number="INV-A", net=Decimal("400"))
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse("po_detail", args=[po.pk]), {"action": "archive"})
+        self.assertRedirects(resp, reverse("po_list"))
+        po.refresh_from_db()
+        self.assertIsNotNone(po.archived_at)
+        self.assertEqual(po.archived_by, self.staff)
+        resp = self.client.get(reverse("po_list"))
+        self.assertNotContains(resp, "PO-ARC1")
+        self.assertEqual(resp.context["total_value"], 0)
+        self.assertEqual(resp.context["total_used"], 0)
+        export = self.client.get(reverse("export_xlsx"))
+        ws = load_workbook(io.BytesIO(export.content)).active
+        numbers = [row[0] for row in ws.iter_rows(min_row=2, values_only=True)]
+        self.assertNotIn("PO-ARC1", numbers)
+
+    def test_archive_page_lists_and_restores(self):
+        po = PO.objects.create(number="PO-ARC2", project="RFH", value=Decimal("500"))
+        po.archive(self.staff)
+        self.client.force_login(self.staff)
+        resp = self.client.get(reverse("po_archive"))
+        self.assertContains(resp, "PO-ARC2")
+        self.assertContains(resp, "tester")
+        resp = self.client.post(reverse("po_archive"), {"action": "restore", "po": po.pk})
+        self.assertRedirects(resp, reverse("po_archive"))
+        po.refresh_from_db()
+        self.assertIsNone(po.archived_at)
+        self.assertContains(self.client.get(reverse("po_list")), "PO-ARC2")
+
+    def test_permanent_delete_needs_staff_and_the_exact_number(self):
+        po = PO.objects.create(number="PO-DEL", value=Decimal("100"))
+        invoice = Invoice.objects.create(po=po, number="INV-DEL", net=Decimal("50"))
+        site = InvoiceSite.objects.create(invoice=invoice, site_code="IHS_X_1", amount=Decimal("50"))
+        expense = Expense.objects.create(site=site, description="Labour", amount=Decimal("10"))
+        po.archive(self.staff)
+        viewer = get_user_model().objects.create_user("viewer2", password="pw")
+        self.client.force_login(viewer)
+        resp = self.client.post(reverse("po_archive"), {
+            "action": "delete", "po": po.pk, "confirm": "PO-DEL"})
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(PO.objects.filter(pk=po.pk).exists())
+        self.client.force_login(self.staff)
+        self.client.post(reverse("po_archive"), {
+            "action": "delete", "po": po.pk, "confirm": "wrong"})
+        self.assertTrue(PO.objects.filter(pk=po.pk).exists())
+        self.client.post(reverse("po_archive"), {
+            "action": "delete", "po": po.pk, "confirm": "PO-DEL"})
+        self.assertFalse(PO.objects.filter(pk=po.pk).exists())
+        self.assertFalse(Invoice.objects.filter(pk=invoice.pk).exists())
+        self.assertFalse(InvoiceSite.objects.filter(pk=site.pk).exists())
+        self.assertFalse(Expense.objects.filter(pk=expense.pk).exists())
+
+    def test_capture_still_detects_an_invoice_on_an_archived_po(self):
+        po = PO.objects.create(number="PO-NG010035963", value=Decimal("1000000"))
+        Invoice.objects.create(po=po, number="KGRNL/26/IHS/250", net=Decimal("59125"))
+        po.archive(self.staff)
+        self.client.force_login(self.staff)
+        preview = self._upload_invoice()
+        self.assertContains(preview, "already on")
+        self.assertContains(preview, "archived")
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG010035963", "invoice_0": "KGRNL/26/IHS/250",
+            "date_0": "2026-12-01", "net_0": "55000.00", "vat_0": "4125.00", "value_0": "",
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "archived")
+        self.assertEqual(po.invoices.count(), 1)
+
 
 class ImporterRegressionTests(TestCase):
     def test_workbook_helper_is_parseable(self):

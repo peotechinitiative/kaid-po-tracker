@@ -106,7 +106,7 @@ def _filtered_rows(request):
     q = request.GET.get("q", "").strip()
     statuses = [s for s in request.GET.getlist("status") if s]
     projects = [p for p in request.GET.getlist("project") if p]
-    qs = PO.objects.with_totals()
+    qs = PO.objects.alive().with_totals()
     if q:
         qs = qs.filter(Q(number__icontains=q) | Q(vendor__icontains=q) | Q(entity__icontains=q))
     if statuses:
@@ -124,9 +124,41 @@ def po_list(request):
     return render(request, "tracker/po_list.html", {
         "rows": rows, "total_value": tv, "total_used": tu, "total_balance": tv - tu,
         "over": [p for p in live if p.balance < 0],
-        "projects": PO.objects.order_by("project").values_list("project", flat=True).distinct(),
+        "projects": PO.objects.alive().order_by("project").values_list("project", flat=True).distinct(),
         "statuses": PO.Status.choices, "f": {"q": q, "statuses": statuses, "projects": projects},
     })
+
+
+@login_required
+def po_archive(request):
+    """Archived POs: restore them, or permanently delete them (staff only)."""
+    if request.method == "POST":
+        po = get_object_or_404(PO.objects.archived(), pk=request.POST.get("po"))
+        action = request.POST.get("action")
+        if action == "restore":
+            po.restore()
+            messages.success(request, f"{po.number} restored.")
+        elif action == "delete":
+            if not request.user.is_staff:
+                raise PermissionDenied("Only staff can permanently delete a purchase order.")
+            typed = (request.POST.get("confirm") or "").strip()
+            if typed.upper() != po.number.upper():
+                messages.error(request, "Type the PO number exactly to delete it for good.")
+                return redirect("po_archive")
+            number = po.number
+            with transaction.atomic():
+                # Invoice is PROTECTed by default; remove its sites/expenses first,
+                # then the invoices, then the PO itself.
+                po.invoices.all().delete()
+                po.delete()
+            messages.success(request, f"{number} permanently deleted.")
+        else:
+            messages.error(request, "That action is not allowed.")
+        return redirect("po_archive")
+
+    rows = (PO.objects.archived().with_totals().select_related("archived_by")
+            .order_by("-archived_at"))
+    return render(request, "tracker/po_archive.html", {"rows": rows})
 
 
 def _money(raw, label, required=True):
@@ -297,6 +329,8 @@ def import_xlsx(request):
 
 
 def _po_for(number):
+    # Deliberately includes archived POs: duplicate detection must still find
+    # an invoice that was already recorded before the PO was archived.
     return PO.objects.filter(number__iexact=number).first() if number else None
 
 
@@ -391,7 +425,12 @@ def capture(request):
         for item in result["items"]:
             po = _po_for(item["po_number"])
             warnings = list(item.get("warnings") or [])
+            missing = list(item.get("missing") or [])
             invoice_number = (item.get("invoice_number") or "").strip()
+            if po and po.is_archived:
+                warnings.append(
+                    f"{po.number} is archived. Restore it on the Archive page first; "
+                    "otherwise this invoice will be skipped.")
             if po and invoice_number:
                 if po.invoices.filter(number__iexact=invoice_number).exists():
                     warnings.append(
@@ -406,7 +445,7 @@ def capture(request):
                 "po_number": item["po_number"], "invoice_number": item["invoice_number"],
                 "date": item["date"], "net": item["net"], "vat": item["vat"],
                 "value": item["total"] if item["total"] != "0" else "",
-                "warnings": warnings, "po": po,
+                "warnings": warnings, "missing": missing, "po": po,
                 "sites": item.get("sites", []),
             })
         return _render_capture_preview(request, rows, result["problems"], saved, previous)
@@ -431,17 +470,22 @@ def _capture_confirm(request):
         inv_no = (request.POST.get(f"invoice_{i}") or "").strip().upper()
         raw_date = (request.POST.get(f"date_{i}") or "").strip()
         po = _po_for(po_no)
+        preview = preview_items[i] if i < len(preview_items) else {}
         row = {
             "po_number": po_no, "invoice_number": inv_no, "date": raw_date,
             "net": (request.POST.get(f"net_{i}") or "").strip(),
             "vat": (request.POST.get(f"vat_{i}") or "").strip(),
             "value": (request.POST.get(f"value_{i}") or "").strip(),
-            "warnings": [], "po": po,
+            "warnings": [], "missing": list(preview.get("missing") or []), "po": po,
         }
         rows.append(row)
         if not po_no:
             if inv_no:
                 errors.append(f"Row {i + 1}: enter the PO number.")
+            continue
+        if po and po.is_archived:
+            errors.append(
+                f"Row {i + 1}: {po.number} is archived. Restore it on the Archive page first.")
             continue
         try:
             net = _money(row["net"], "Net amount", required=False)
@@ -650,6 +694,9 @@ def po_detail(request, pk):
                 po.apply_decision(new, "manual", request.POST.get("note", ""), user=request.user)
                 messages.success(request, f"Marked {po.number} as {new}.")
             elif act == "invoice":
+                if po.is_archived:
+                    raise ValidationError(
+                        f"{po.number} is archived. Restore it on the Archive page before adding invoices.")
                 inv = Invoice(po=po, number=request.POST.get("number", "").strip(),
                               date=parse_date(request.POST.get("date", "")) or None,
                               net=_money(request.POST.get("net"), "Net amount"),
@@ -665,6 +712,14 @@ def po_detail(request, pk):
                 with transaction.atomic():
                     inv.save()
                 messages.success(request, "Invoice added." + (" Note: PO is now over its value." if over else ""))
+            elif act == "archive":
+                po.archive(request.user)
+                messages.success(request, f"{po.number} archived. It is hidden from the dashboard and totals.")
+                return redirect("po_list")
+            elif act == "restore":
+                po.restore()
+                messages.success(request, f"{po.number} restored.")
+                return redirect("po_detail", pk=pk)
             elif act == "delete_invoice" and request.user.is_staff:
                 get_object_or_404(Invoice, pk=request.POST.get("invoice"), po=po).delete()
                 messages.success(request, "Invoice deleted.")
@@ -675,7 +730,7 @@ def po_detail(request, pk):
         return redirect("po_detail", pk=pk)
     return render(request, "tracker/po_detail.html", {
         "po": po, "invoices": po.invoices.all(), "decisions": po.decisions.select_related("by", "email")[:20],
-        "statuses": PO.Status.choices,
+        "statuses": PO.Status.choices, "archived": po.is_archived,
         "warn_declined": po.status in (PO.Status.DECLINED, PO.Status.CANCELLED) and po.invoices.exists()})
 
 

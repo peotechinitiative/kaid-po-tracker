@@ -288,3 +288,53 @@ class PdfTests(SimpleTestCase):
         self.assertTrue(seen.get("called"))
         self.assertEqual(result["method"], "ocr")
         self.assertEqual(result["items"][0]["po_number"], "PO-NG010035963")
+
+
+class OtherVendorLayoutTests(SimpleTestCase):
+    """A non-IHS invoice must import field by field, blanks included."""
+
+    def test_fields_are_read_by_label_in_any_order(self):
+        item = docscan.analyse([
+            "Vendor: Acme Ltd",
+            "Total: 1,050.00",
+            "Invoice Date: 05/03/2026",
+            "PO Number: GEM-2026-001",
+            "Tax: 50.00",
+            "Invoice No: ABC-123",
+            "Subtotal: 1,000.00",
+        ])
+        self.assertEqual(item["po_number"], "GEM-2026-001")
+        self.assertEqual(item["invoice_number"], "ABC-123")
+        self.assertEqual(item["date"], "2026-03-05")
+        self.assertEqual(item["net"], "1000.00")
+        self.assertEqual(item["vat"], "50.00")
+        self.assertEqual(item["total"], "1050.00")
+        self.assertEqual(item["missing"], [])
+
+    def test_missing_fields_are_left_blank_and_reported(self):
+        item = docscan.analyse(["Invoice No: INV-77", "Date: 2026-04-02", "Total: 1,050.00"])
+        self.assertEqual(item["po_number"], "")
+        self.assertEqual(item["invoice_number"], "INV-77")
+        self.assertEqual(item["date"], "2026-04-02")
+        self.assertEqual(item["total"], "1050.00")
+        self.assertTrue(any("PO number" in note for note in item["missing"]))
+
+    def test_spreadsheet_without_a_po_column_still_imports(self):
+        data = table_bytes([
+            ["Invoice No", "Invoice Date", "Subtotal", "Tax", "Total"],
+            ["ABC-9", "05/03/2026", 1000, 50, 1050],
+            ["ABC-10", "06/03/2026", 2000, 100, 2100],
+        ])
+        result = docscan.scan_document("other.xlsx", data)
+        self.assertEqual(result["method"], "spreadsheet-table")
+        self.assertEqual([i["invoice_number"] for i in result["items"]], ["ABC-9", "ABC-10"])
+        self.assertEqual(result["items"][0]["po_number"], "")
+        self.assertTrue(all(any("PO number" in note for note in i["missing"])
+                            for i in result["items"]))
+
+    def test_no_site_table_is_a_note_not_a_failure(self):
+        data = b"Invoice No,PO Number,Total\nABC-1,PO-123,1050\n"
+        result = docscan.scan_document("other.csv", data)
+        item = result["items"][0]
+        self.assertEqual(item["invoice_number"], "ABC-1")
+        self.assertTrue(any("Site rows" in note for note in item["missing"]))

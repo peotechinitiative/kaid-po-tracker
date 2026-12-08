@@ -259,10 +259,14 @@ def _infer_amounts(values):
     return total, ZERO, total
 
 
-def _invoice_number(raw: str, flat: str) -> str:
+def _invoice_number(raw: str, flat: str, lines=None) -> str:
     m = _INV_RE.search(flat)
     if m:
         return m.group(1)
+    if lines:
+        labelled = _labelled_value(lines, "invoice_number", "text")
+        if labelled:
+            return labelled.upper()
     for line in raw.splitlines():
         m = _INV_LABELLED_RE.search(line)
         if not m:
@@ -271,6 +275,215 @@ def _invoice_number(raw: str, flat: str) -> str:
         if any(ch.isdigit() for ch in candidate) and candidate not in ("INVOICE", "INVOICENO", "INVOICES"):
             return candidate
     return ""
+
+
+# --------------------------------------------------------------------------- #
+# label-based fields: any vendor layout, every field optional
+# --------------------------------------------------------------------------- #
+#
+# A different supplier prints a different invoice. Rather than expect the IHS
+# grid, look for the words that introduce each value ("Invoice No", "PO
+# number", "Net", "VAT", "Total") wherever they appear. A field that is not
+# found stays blank and is reported to the preview; it never fails the upload.
+
+_FIELD_LABELS = {
+    "po_number": (
+        "purchase order number", "purchase order no", "purchase order",
+        "p.o. number", "po number", "po no", "po#", "po",
+    ),
+    "invoice_number": (
+        "invoice number", "invoice no", "invoice#", "inv number", "inv no", "inv#", "inv",
+    ),
+    "date": (
+        "invoice date", "inv date", "date of invoice", "billing date", "date",
+    ),
+    "net": (
+        "amount before vat", "total cost (net)", "cost (net)", "net amount",
+        "net cost", "sub total", "subtotal", "net",
+    ),
+    "vat": ("vat amount", "vat @ 7.5", "vat 7.5", "vat", "tax"),
+    "total": (
+        "total invoice", "invoice total", "grand total", "amount due",
+        "total amount", "total due", "total incl", "total",
+    ),
+}
+
+
+def _label_pattern(label: str) -> str:
+    words = [word for word in label.split() if word]
+    return (r"(?<![A-Za-z0-9])"
+            + r"[\s.:#/\-]*".join(re.escape(word) for word in words)
+            + r"(?![A-Za-z0-9])")
+
+
+_LABEL_RES = {
+    field: tuple((label, re.compile(_label_pattern(label), re.I)) for label in labels)
+    for field, labels in _FIELD_LABELS.items()
+}
+
+_TEXT_VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9/_.\-]*")
+_RATE_RE = re.compile(r"(?:@\s*)?\d+(?:[.,]\d+)?\s*%|@\s*\d+(?:[.,]\d+)?", re.I)
+_PO_BAD_WORDS = {"value", "amount", "date", "number", "no", "total", "balance", "status"}
+_INVOICE_BAD_WORDS = {"number", "no", "date", "total", "amount", "invoice", "inv"}
+
+
+def _line_has_label(line: str) -> bool:
+    return any(rx.search(line) for pairs in _LABEL_RES.values() for _label, rx in pairs)
+
+
+_TABLE_HEADER_WORDS = {
+    "site", "id", "customer", "confirmation", "tech", "allocation", "sbc",
+    "rfi", "audit", "po", "entity", "qty", "quantity", "invoice", "currency",
+    "access", "tqm", "feedback", "total", "cost", "net", "date",
+}
+
+
+def _looks_like_table_header(line: str) -> bool:
+    words = re.findall(r"[A-Za-z]+", line.lower())
+    return sum(1 for word in words if word in _TABLE_HEADER_WORDS) >= 3
+
+
+def _tail_text(tail: str):
+    tail = tail.strip(" \t:;#.-")
+    match = _TEXT_VALUE_RE.search(tail)
+    return match.group(0) if match else None
+
+
+def _text_candidate(field: str, value):
+    if not value:
+        return None
+    cleaned = value.lower().strip(".:#-")
+    bad = _PO_BAD_WORDS if field == "po_number" else _INVOICE_BAD_WORDS
+    if cleaned in bad:
+        return None
+    if field in ("po_number", "invoice_number") and not any(ch.isdigit() for ch in value):
+        return None
+    return value
+
+
+def _tail_date(tail: str):
+    for dt in _dates_in_line(tail):
+        return dt
+    return None
+
+
+def _tail_money(tail: str, field: str = ""):
+    cleaned = _RATE_RE.sub(" ", tail)
+    values = []
+    for match in _MONEY_RE.finditer(cleaned):
+        value = _dec(match.group(0))
+        if value and value > 0:
+            values.append(value)
+    if not values:
+        # A label followed by a bare number ("Total 1050") is still a value.
+        match = re.search(r"(?<![\d.,])(\d[\d,]*(?:\.\d{1,2})?)(?![\d])", cleaned)
+        if match:
+            value = _dec(match.group(1))
+            if value and value > 0:
+                # "VAT 7.5" (no amount, no %) is a rate, not money.
+                if field == "vat" and value <= 100 and "." in match.group(1) and "," not in match.group(1):
+                    return None
+                values.append(value)
+    return max(values) if values else None
+
+
+def _tail_value(tail: str, kind: str, field: str, label: str, match):
+    if kind == "money":
+        return _tail_money(tail, field)
+    if kind == "date":
+        return _tail_date(tail)
+    value = _tail_text(tail)
+    # "INV-123" and "PO-123" put the separator after the matched label.
+    if value and match is not None and label.lower() in ("inv", "po", "p.o.") and tail[:1] in "-/":
+        value = (match.group(0).strip(" .") + tail[0] + value).upper()
+    return _text_candidate(field, value)
+
+
+def _labelled_value(lines, field: str, kind: str):
+    """First value introduced by a label for this field, or None.
+
+    Labels are tried most-specific first across the whole document, so
+    "Invoice Date" wins over a generic "Date" elsewhere. Text and dates may sit
+    on the line after their label; money must share the label's line, otherwise
+    a site-column header would borrow the next row's amount.
+    """
+    for label, regex in _LABEL_RES[field]:
+        for index, line in enumerate(lines):
+            match = regex.search(line)
+            if not match:
+                continue
+            tail = line[match.end():]
+            if field == "total" and label == "total":
+                rest = tail.lstrip(" \t:;#.-")
+                if re.match(r"(?i)(cost|qty|quantity|site|sites|value|number|no\b|count|page)", rest):
+                    continue
+            if field == "net" and label == "net":
+                before = line[max(0, match.start() - 16):match.start()].lower()
+                if "cost" in before:
+                    continue
+            if field == "net" and label in ("total cost (net)", "cost (net)") and _looks_like_table_header(line):
+                # That phrase is usually the per-site column heading, not the
+                # invoice's net total.
+                continue
+            if field == "date" and label == "date":
+                before = line[max(0, match.start() - 18):match.start()].lower()
+                if re.search(r"(allocation|rfi|due|delivery|expiry|access|payment|sbc)", before):
+                    continue
+            if field in ("po_number", "invoice_number") and label in ("po", "inv"):
+                # A bare "PO"/"INV" is only a label when a real value follows
+                # it; otherwise "PO value" would become the PO number.
+                stripped = tail.lstrip(" \t")
+                first = re.match(r"[^\s]+", stripped)
+                if first and not (stripped[0] in ":#-" or any(ch.isdigit() for ch in first.group(0))):
+                    continue
+            value = _tail_value(tail, kind, field, label, match)
+            if value is None and kind in ("text", "date") and index + 1 < len(lines):
+                following = lines[index + 1].strip()
+                if following and not _line_has_label(following):
+                    value = _tail_value(following, kind, field, label, None)
+            if value is not None:
+                return value
+    return None
+
+
+def _merge_amounts(l_net, l_vat, l_total, h_net, h_vat, h_total):
+    """Combine labelled amounts with the net/VAT/total glossary heuristic."""
+    if l_net is None and l_vat is None and l_total is None:
+        return h_net, h_vat, h_total
+
+    if l_total is not None:
+        total = l_total
+        net, vat = l_net, l_vat
+        if net is not None and vat is None:
+            vat = total - net
+        elif vat is not None and net is None:
+            net = total - vat
+        elif net is not None and vat is not None and net + vat != total:
+            # The printed total is the grand total; make the parts add up to it.
+            if net <= total:
+                vat = total - net
+            elif vat <= total:
+                net = total - vat
+        elif net is None and vat is None:
+            if h_net + h_vat == total:
+                net, vat = h_net, h_vat
+            else:
+                net, vat = total, ZERO
+        if net < 0 or vat < 0:
+            return h_net, h_vat, h_total
+        return net, vat, total
+
+    if l_net is not None and l_vat is not None:
+        return l_net, l_vat, l_net + l_vat
+    if l_net is not None:
+        if h_vat and h_net + h_vat == h_total and l_net + h_vat == h_total:
+            return l_net, h_vat, h_total
+        return l_net, ZERO, l_net
+    if l_vat is not None:
+        if h_total > l_vat:
+            return h_total - l_vat, l_vat, h_total
+        return ZERO, l_vat, l_vat
+    return h_net, h_vat, h_total
 
 
 # --------------------------------------------------------------------------- #
@@ -723,10 +936,9 @@ def read_workbook(name: str, data: bytes):
 
 
 _COLUMN_HINTS = (
-    ("invoice", ("invoice",)),
-    ("vat", ("vat",)),
+    ("vat", ("vat", "tax")),
     ("net", ("net", "subtotal", "sub total")),
-    ("total", ("total", "amount")),
+    ("total", ("total", "amount due", "grand total")),
     ("date", ("date",)),
 )
 
@@ -738,7 +950,8 @@ def _column_map(row):
         label = re.sub(r"\s+", " ", label).strip()
         if not label:
             continue
-        if ("invoice" in label or label.startswith("inv")) and "po" not in label:
+        if (("invoice" in label or label.startswith("inv"))
+                and "po" not in label and "date" not in label and "total" not in label):
             cols.setdefault("invoice", idx)
         if label.startswith("po") or "purchase order" in label:
             cols.setdefault("po", idx)
@@ -751,7 +964,9 @@ def _column_map(row):
 def _find_header(rows):
     for index, row in enumerate(rows[:30]):
         cols = _column_map(row)
-        if "invoice" in cols and "po" in cols and ({"net", "total"} & cols.keys()):
+        # A PO column is optional: an invoice table without one still imports,
+        # with the PO number blank for the user to fill in on the preview.
+        if "invoice" in cols and ({"net", "total"} & cols.keys()):
             return index, cols
     return None
 
@@ -803,11 +1018,22 @@ def _rows_to_items(rows, header_index, cols):
             vat = total - net
             if vat < 0:
                 vat = ZERO
-        raw_po = row[cols["po"]] if cols["po"] < len(row) else ""
+        raw_po = row[cols["po"]] if cols.get("po") is not None and cols["po"] < len(row) else ""
         po = normalise_po(str(raw_po or "")) if raw_po else ""
         if not po:
             warnings.append("No PO number in this row.")
         dt = _cell_date(row, cols.get("date"))
+        missing = []
+        if not po:
+            missing.append("PO number: not found in this row.")
+        if not dt:
+            missing.append("Invoice date: not found in this row.")
+        if net is None or net <= 0:
+            missing.append("Net amount: not found in this row.")
+        if vat is None or vat <= 0:
+            missing.append("VAT: not found in this row (some invoices have no VAT).")
+        if total is None or total <= 0:
+            missing.append("Total amount: not found in this row.")
         items.append({
             "po_number": po,
             "invoice_number": invoice.upper(),
@@ -816,6 +1042,7 @@ def _rows_to_items(rows, header_index, cols):
             "vat": _s(vat),
             "total": _s(total),
             "warnings": warnings,
+            "missing": missing,
         })
     return items
 
@@ -825,25 +1052,49 @@ def _rows_to_items(rows, header_index, cols):
 # --------------------------------------------------------------------------- #
 
 def analyse(lines):
-    """Turn document lines into one candidate PO/invoice. Pure function."""
+    """Turn document lines into one candidate PO/invoice. Pure function.
+
+    Every field is optional. Values are matched by their printed label first
+    (so any vendor's layout works), then by the old invoice-shape heuristics.
+    A field that cannot be found stays blank and is added to ``missing``.
+    """
     lines = [str(ln).strip() for ln in lines if str(ln).strip()]
     raw = "\n".join(lines)
     flat = _flat(raw)
 
-    po_number = normalise_po(raw) if (_PO_RE.search(flat) or _NG_RE.search(flat)) else ""
-    invoice_number = _invoice_number(raw, flat)
-    net, vat, total = _infer_amounts(_money_tokens(raw))
-    dt = _pick_date(lines, flat)
+    labelled_po = _labelled_value(lines, "po_number", "text")
+    po_number = normalise_po(labelled_po) if labelled_po else ""
+    if not po_number and (_PO_RE.search(flat) or _NG_RE.search(flat)):
+        po_number = normalise_po(raw)
+    invoice_number = _invoice_number(raw, flat, lines)
+    dt = _labelled_value(lines, "date", "date") or _pick_date(lines, flat)
+
+    l_net = _labelled_value(lines, "net", "money")
+    l_vat = _labelled_value(lines, "vat", "money")
+    l_total = _labelled_value(lines, "total", "money")
+    net, vat, total = _merge_amounts(
+        l_net, l_vat, l_total, *_infer_amounts(_money_tokens(raw)))
 
     warnings = []
+    missing = []
     if not po_number:
         warnings.append("No PO number found.")
-    if not invoice_number and total > 0:
-        warnings.append("No invoice number found - enter it before confirming.")
+        missing.append("PO number: not found in this document.")
+    if not invoice_number:
+        if total > 0:
+            warnings.append("No invoice number found - enter it before confirming.")
+        missing.append("Invoice number: not found in this document.")
     if total > 0 and vat == 0 and net == total:
         warnings.append("No VAT line recognised; enter VAT manually if the invoice has it.")
     if not dt:
         warnings.append("No date found.")
+        missing.append("Invoice date: not found in this document.")
+    if total <= 0:
+        missing.append("Total amount: not found in this document.")
+    elif net <= 0:
+        missing.append("Net amount: not found in this document.")
+    if vat <= 0:
+        missing.append("VAT: not found in this document (some invoices have no VAT).")
 
     return {
         "po_number": po_number,
@@ -853,6 +1104,7 @@ def analyse(lines):
         "vat": _s(vat),
         "total": _s(total),
         "warnings": warnings,
+        "missing": missing,
     }
 
 
@@ -919,7 +1171,13 @@ def scan_document(name: str, data: bytes):
 
     for item in items:
         item.setdefault("sites", [])
+        item.setdefault("missing", [])
     _attach_sites(items, sites)
+
+    for item in items:
+        if item.get("invoice_number") and not item.get("sites"):
+            item["missing"].append(
+                "Site rows: no site table detected in this document; add sites on the invoice page.")
 
     for index, item in enumerate(items, start=1):
         if not item["po_number"]:

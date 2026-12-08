@@ -10,6 +10,7 @@ urlpatterns = [
     path("offline/", views.offline, name="offline"),
     path("", views.po_list, name="po_list"),
     path("po/add/", views.po_add, name="po_add"),
+    path("archive/", views.po_archive, name="po_archive"),
     path("capture/", views.capture, name="capture"),
     path("po/<int:pk>/", views.po_detail, name="po_detail"),
     path("invoice/<int:pk>/", views.invoice_detail, name="invoice_detail"),

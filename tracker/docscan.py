@@ -56,7 +56,8 @@ _NG_RE = re.compile(r"(?<![A-Z0-9])NG[\s\-/]?(\d{9})", re.I)
 # IHS invoice numbers look like KGRNL/26/IHS/250. Text is flattened first, so a
 # number split across two OCR lines ("KGRNL/26/IH" + "S/250") is still found.
 # No lookbehind on purpose: OCR glues the label to the number ("InvoicenoKGRNL").
-_INV_RE = re.compile(r"([A-Z]{2,6}/\d{2}/[A-Z]{2,4}/\d{2,5})")
+# The third segment may start with a digit (KGRNL/25/1MS/087).
+_INV_RE = re.compile(r"([A-Z]{2,6}/\d{2}/[A-Z0-9]{2,4}/\d{2,5})")
 _INV_LABELLED_RE = re.compile(
     r"\bINV(?:OICE)?\b[^A-Z0-9]{0,4}(?:NO\.?|NUMBER|#)?[^A-Z0-9]{0,4}([A-Z0-9][A-Z0-9/-]{2,24})", re.I)
 
@@ -328,6 +329,15 @@ _PO_BAD_WORDS = {"value", "amount", "date", "number", "no", "total", "balance", 
 _INVOICE_BAD_WORDS = {"number", "no", "date", "total", "amount", "invoice", "inv"}
 
 
+_NET_LINE_WORDS = ("sub", "net", "cost", "subtotal", "amount before vat")
+
+
+def _is_net_line(line: str) -> bool:
+    """True when a line is a net/subtotal line rather than a grand total."""
+    words = re.findall(r"[A-Za-z]+", line.lower())
+    return any(word in _NET_LINE_WORDS for word in words)
+
+
 def _line_has_label(line: str) -> bool:
     return any(rx.search(line) for pairs in _LABEL_RES.values() for _label, rx in pairs)
 
@@ -351,7 +361,10 @@ _TABLE_HEADER_WORDS = {
 
 def _looks_like_table_header(line: str) -> bool:
     words = re.findall(r"[A-Za-z]+", line.lower())
-    return sum(1 for word in words if word in _TABLE_HEADER_WORDS) >= 3
+    hits = [word for word in words if word in _TABLE_HEADER_WORDS]
+    # Two or more known column words means it is a header row or column heading
+    # ("COSt(NET)", "Siteid Tech date SBC Outcome", ...) rather than data.
+    return len(hits) >= 2
 
 
 def _tail_text(tail: str):
@@ -367,8 +380,12 @@ def _text_candidate(field: str, value):
     bad = _PO_BAD_WORDS if field == "po_number" else _INVOICE_BAD_WORDS
     if cleaned in bad:
         return None
-    if field in ("po_number", "invoice_number") and not any(ch.isdigit() for ch in value):
-        return None
+    if field in ("po_number", "invoice_number"):
+        if not any(ch.isdigit() for ch in value):
+            return None
+        # Bare numbers are amounts or cell noise, not identifiers.
+        if not re.search(r"[A-Za-z]", value):
+            return None
     return value
 
 
@@ -440,6 +457,9 @@ def _labelled_value(lines, field: str, kind: str):
                 before = line[max(0, match.start() - 18):match.start()].lower()
                 if re.search(r"(allocation|rfi|due|delivery|expiry|access|payment|sbc)", before):
                     continue
+            if field == "total" and _is_net_line(line):
+                # Net/subtotal lines are not totals; the grand total sits lower down.
+                continue
             if field in ("po_number", "invoice_number") and label in ("po", "inv"):
                 # A bare "PO"/"INV" is only a label when a real value follows
                 # it; otherwise "PO value" would become the PO number.
@@ -451,8 +471,10 @@ def _labelled_value(lines, field: str, kind: str):
             label_has_rate = any(ch.isdigit() for ch in label) or "@" in label
             if value is None and kind in ("text", "date", "money") and not label_has_rate and _may_follow_on(field, label):
                 # Amounts sometimes sit on the line after their label:
-                # "Sub Total" / "25,000.00", "Total invoice" / "26,875.00", and
-                # for text: "Invoice No" / "KGRNL/25/IHS/087".
+                # "Sub Total" / "25,000.00", "Total invoice" / "amount" / "26,875.00",
+                # and identifiers such as "Invoice No" / "KGRNL/25/IHS/087". Values
+                # are validated by the field readers, so a candidate that merely
+                # contains a similar word is never mistaken for a value.
                 for offset in (1, 2, 3):
                     if index + offset >= len(lines):
                         break

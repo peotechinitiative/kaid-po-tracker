@@ -1,0 +1,48 @@
+{% extends "tracker/base.html" %}{% block body %}
+<a href="/">&larr; All POs</a><h1>Capture document</h1>
+{% if stage == "preview" %}
+<div class="mu">Source: {{ source_name }} &middot; read with {{ method_label }}{% if pages %} &middot; {{ pages }} page{{ pages|pluralize }}{% endif %}</div>
+{% if previous %}<div class="msg error">This exact file was already used on {{ previous.created_at|date:"d M Y H:i" }} to add {{ previous.number }} to {{ previous.po.number }}. Confirm only if you really mean to add it again.</div>{% endif %}
+<div class="cards">
+<div class="c"><span class="mu">Invoices found</span><b>{{ invoice_count }}</b></div>
+<div class="c"><span class="mu">POs to create</span><b>{{ new_po_count }}</b></div>
+<div class="c"><span class="mu">Existing POs</span><b>{{ existing_count }}</b></div>
+<div class="c"><span class="mu">Warnings</span><b {% if warning_count %}class="neg"{% endif %}>{{ warning_count }}</b></div>
+</div>
+<p class="mu">Nothing is saved yet. OCR can misread digits, so check the PO number, invoice number and amounts against the document, then confirm. A row with no invoice number just creates the PO.</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="count" value="{{ rows|length }}">
+<div class="wrap"><table>
+<thead><tr><th>PO number</th><th>Invoice no.</th><th>Date</th><th class="n">Net</th><th class="n">VAT</th><th class="n">PO value</th><th>Match</th></tr></thead>
+<tbody>
+{% for r in rows %}<tr>
+<td><input name="po_{{ forloop.counter0 }}" value="{{ r.po_number }}" style="width:150px" aria-label="PO number"></td>
+<td><input name="invoice_{{ forloop.counter0 }}" value="{{ r.invoice_number }}" placeholder="blank = PO only" style="width:150px" aria-label="Invoice number"></td>
+<td><input type="date" name="date_{{ forloop.counter0 }}" value="{{ r.date }}" aria-label="Invoice date"></td>
+<td><input name="net_{{ forloop.counter0 }}" value="{{ r.net }}" inputmode="decimal" class="n" style="width:110px" aria-label="Net amount"></td>
+<td><input name="vat_{{ forloop.counter0 }}" value="{{ r.vat }}" inputmode="decimal" class="n" style="width:100px" aria-label="VAT"></td>
+<td><input name="value_{{ forloop.counter0 }}" value="{{ r.value }}" inputmode="decimal" class="n" style="width:120px" aria-label="PO value" {% if r.po %}disabled placeholder="existing"{% endif %}></td>
+<td>{% if r.po %}<span class="b {{ r.po.status }}">{{ r.po.get_status_display }}</span><div class="mu">balance &#8358;{{ r.po.balance|floatformat:2 }}</div>{% else %}<span class="b pending">will create PO</span>{% endif %}
+{% for w in r.warnings %}<div class="mu neg">{{ w }}</div>{% endfor %}</td>
+</tr>
+{% empty %}<tr><td colspan="7" class="mu">Nothing usable was found in that document.</td></tr>{% endfor %}
+</tbody></table></div>
+{% if problems %}<div class="card"><b>Check these</b>{% for p in problems %}<div class="mu neg">{{ p }}</div>{% endfor %}</div>{% endif %}
+<div class="row"><button class="p" name="action" value="confirm">Confirm and save</button><button name="action" value="cancel">Cancel</button>
+<span class="mu">New POs start as Pending. An invoice over the PO value is refused unless you are staff.</span></div>
+</form>
+{% if text %}<details class="card"><summary>Text read from the document</summary><pre style="white-space:pre-wrap;font-size:12px;margin:8px 0 0">{{ text }}</pre></details>{% endif %}
+{% else %}
+<p class="mu">Upload an invoice or purchase order as a PDF, a scan or photo (JPG/PNG), or an Excel workbook. If the PO on the document is already in the tracker the invoice is added to it; if the PO is new it is created first. Scans are read with OCR built into the app, so allow a few seconds per page. You will always see a preview before anything is saved.</p>
+<form method="post" enctype="multipart/form-data" class="card formgrid" id="capture-form">
+{% csrf_token %}
+<div class="field"><label for="id_file">Document</label><input type="file" name="file" id="id_file" accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xlsm" required><div class="mu">PDF, JPG, PNG or XLSX. Maximum 40 MB.</div></div>
+<div class="actions"><button class="p" id="capture-go">Read document</button><a class="btn" href="/">Cancel</a><span class="mu" id="capture-busy" hidden>Reading the document&hellip; a scanned page takes a few seconds.</span></div>
+</form>
+<script>
+document.getElementById("capture-form").addEventListener("submit", function () {
+  document.getElementById("capture-go").disabled = true;
+  document.getElementById("capture-busy").hidden = false;
+});
+</script>
+{% endif %}
+{% endblock %}

@@ -59,7 +59,7 @@ STORAGES = {
     "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
 }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
-APP_VERSION = "1.1.0"  # bump to invalidate the service-worker cache after a deploy
+APP_VERSION = "1.2.0"  # bump to invalidate the service-worker cache after a deploy
 
 # Behind Caddy/nginx, which terminate TLS and forward the original scheme.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

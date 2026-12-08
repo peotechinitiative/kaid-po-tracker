@@ -106,6 +106,14 @@ sudo -u potracker bash -lc 'cd /srv/po_tracker && python3 -m venv .venv && .venv
 sudo nano /etc/po-tracker.env      # fill in APPROVER_EMAILS, MS_TENANT_ID, MS_CLIENT_ID
 ```
 
+`requirements.txt` pulls in `pymupdf`, `pillow` and `rapidocr-onnxruntime` for document capture. The
+OCR models ship inside the wheel, so nothing else needs installing — but note two server-side effects:
+
+- **Memory**: each gunicorn worker loads the OCR models (about 250 MB) the first time someone captures
+  a scan. On a 1 GB box, reduce the unit to `--workers 2` or let the captures happen on a single worker.
+- **Time**: a scanned page takes roughly 5–12 seconds of CPU. The service unit already uses
+  `--timeout 180` for that reason; do not lower it below 120 if you want scans to work.
+
 Leave `DEBUG=0`. With `DEBUG=0` the session/CSRF cookies are `Secure` — the site **must** be opened
 over `https://`, otherwise login silently fails.
 

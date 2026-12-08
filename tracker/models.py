@@ -84,6 +84,8 @@ class Invoice(models.Model):
     net = models.DecimalField(**MONEY)
     vat = models.DecimalField(default=ZERO, help_text="VAT exactly as calculated by IHS", **MONEY)
     over_limit = models.BooleanField(default=False, help_text="Added with an admin override")
+    source_document = models.CharField(max_length=200, blank=True, help_text="File this invoice was read from")
+    document_sha256 = models.CharField(max_length=64, blank=True, db_index=True, help_text="Fingerprint of that file")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
     created_at = models.DateTimeField(auto_now_add=True)
 

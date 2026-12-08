@@ -39,7 +39,7 @@ th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--bd);white-s
 .formgrid .actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:4px}.err{color:var(--no);font-size:12px}
 .nowrap{white-space:nowrap}
 </style></head><body>
-<nav><a class="brand" href="/"><img src="{% static 'images/kaid-logo.jpg' %}" alt="KAID Global Resources Nig. Ltd."></a><a href="/">Purchase orders</a><a href="{% url 'po_add' %}">Add PO</a><a href="/review/">Email review</a>{% if user.is_staff %}<a href="{% url 'import_xlsx' %}">Import</a><a href="/admin/">Admin</a>{% endif %}
+<nav><a class="brand" href="/"><img src="{% static 'images/kaid-logo.jpg' %}" alt="KAID Global Resources Nig. Ltd."></a><a href="/">Purchase orders</a><a href="{% url 'po_add' %}">Add PO</a><a href="{% url 'capture' %}">Capture</a><a href="/review/">Email review</a>{% if user.is_staff %}<a href="{% url 'import_xlsx' %}">Import</a><a href="/admin/">Admin</a>{% endif %}
 {% if user.is_authenticated %}<form method="post" action="/logout/">{% csrf_token %}<button>Sign out ({{ user.username }})</button></form>{% endif %}</nav>
 <main>{% for m in messages %}<div class="msg {{ m.tags }}">{{ m }}</div>{% endfor %}{% block body %}{% endblock %}</main>
 <script>

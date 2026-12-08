@@ -5,3 +5,7 @@ openpyxl>=3.1
 gunicorn>=22
 whitenoise>=6.6
 psycopg[binary]>=3.1
+# Document capture: PDF rendering + embedded OCR (ONNX, no Tesseract binary).
+pymupdf>=1.26
+pillow>=10.0
+rapidocr-onnxruntime>=1.2

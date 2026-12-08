@@ -1,3 +1,4 @@
+import hashlib
 import io
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -18,12 +19,23 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from .docscan import ALLOWED_EXTS, UnsupportedDocument, normalise_po, scan_document
 from .forms import POForm
 from .importer import parse_workbook
 from .models import PO, Finding, Invoice
 
 MAX_IMPORT_BYTES = 20 * 1024 * 1024
 MAX_IMPORT_ROWS = 5000
+MAX_DOC_BYTES = 40 * 1024 * 1024
+MAX_DOC_ROWS = 100
+
+METHOD_LABELS = {
+    "pdf-text": "PDF text layer",
+    "ocr": "OCR (scanned image)",
+    "pdf+ocr": "PDF text layer + OCR",
+    "spreadsheet": "spreadsheet",
+    "spreadsheet-table": "spreadsheet table",
+}
 
 
 def healthz(request):
@@ -69,6 +81,7 @@ def manifest(request):
             "shortcuts": [
                 {"name": "Purchase orders", "url": "/"},
                 {"name": "Add PO", "url": "/po/add/"},
+                {"name": "Capture document", "url": "/capture/"},
                 {"name": "Email review", "url": "/review/"},
             ],
         },
@@ -280,6 +293,182 @@ def import_xlsx(request):
         })
 
     return render(request, "tracker/import.html", {"stage": "upload"})
+
+
+def _po_for(number):
+    return PO.objects.filter(number__iexact=number).first() if number else None
+
+
+def _summary(rows):
+    return {
+        "invoice_count": sum(1 for r in rows if r["invoice_number"]),
+        "new_po_count": sum(1 for r in rows if r["po_number"] and not r["po"]),
+        "existing_count": sum(1 for r in rows if r["po"]),
+        "warning_count": sum(len(r.get("warnings") or []) for r in rows),
+    }
+
+
+def _render_capture_preview(request, rows, problems, saved, previous=None):
+    return render(request, "tracker/capture.html", {
+        "stage": "preview", "rows": rows, "problems": problems,
+        "source_name": saved["name"], "method": saved["method"],
+        "method_label": METHOD_LABELS.get(saved["method"], saved["method"]),
+        "pages": saved["pages"], "text": saved["text"], "previous": previous,
+        **_summary(rows),
+    })
+
+
+@login_required
+def capture(request):
+    """Read an invoice/PO document, preview what was found, then commit."""
+    if request.method == "POST" and request.POST.get("action") == "cancel":
+        request.session.pop("capture_preview", None)
+        return redirect("po_list")
+
+    if request.method == "POST" and request.POST.get("action") == "confirm":
+        return _capture_confirm(request)
+
+    if request.method == "POST":
+        upload = request.FILES.get("file")
+        if not upload:
+            messages.error(request, "Choose a PDF, image or Excel file to read.")
+            return redirect("capture")
+        if Path(upload.name).suffix.lower() not in ALLOWED_EXTS:
+            messages.error(request, "Unsupported file type. Use PDF, JPG, PNG or XLSX.")
+            return redirect("capture")
+        if upload.size > MAX_DOC_BYTES:
+            messages.error(request, "That file is larger than 40 MB.")
+            return redirect("capture")
+        data = upload.read()
+        try:
+            result = scan_document(upload.name, data)
+        except UnsupportedDocument as exc:
+            messages.error(request, str(exc))
+            return redirect("capture")
+        except Exception as exc:  # a corrupt PDF, a broken workbook, OCR failure
+            messages.error(request, f"That document could not be read: {exc}")
+            return redirect("capture")
+        if not result["items"]:
+            messages.error(request, "No PO or invoice could be found in that document.")
+            return redirect("capture")
+
+        digest = hashlib.sha256(data).hexdigest()
+        previous = (Invoice.objects.filter(document_sha256=digest).select_related("po")
+                    .order_by("created_at").first())
+        saved = {
+            "name": upload.name[:200], "sha256": digest, "method": result["method"],
+            "pages": result["pages"], "text": result["text"],
+        }
+        request.session["capture_preview"] = {**saved, "items": result["items"],
+                                              "problems": result["problems"]}
+        rows = [{
+            "po_number": item["po_number"], "invoice_number": item["invoice_number"],
+            "date": item["date"], "net": item["net"], "vat": item["vat"],
+            "value": item["total"] if item["total"] != "0" else "",
+            "warnings": item.get("warnings", []), "po": _po_for(item["po_number"]),
+        } for item in result["items"]]
+        return _render_capture_preview(request, rows, result["problems"], saved, previous)
+
+    return render(request, "tracker/capture.html", {"stage": "upload"})
+
+
+def _capture_confirm(request):
+    saved = request.session.get("capture_preview")
+    if not saved:
+        messages.error(request, "That preview expired. Upload the document again.")
+        return redirect("capture")
+    try:
+        count = max(0, min(int(request.POST.get("count") or 0), MAX_DOC_ROWS))
+    except ValueError:
+        count = 0
+
+    rows, ops, errors = [], [], []
+    for i in range(count):
+        po_no = normalise_po(request.POST.get(f"po_{i}", ""))
+        inv_no = (request.POST.get(f"invoice_{i}") or "").strip().upper()
+        raw_date = (request.POST.get(f"date_{i}") or "").strip()
+        po = _po_for(po_no)
+        row = {
+            "po_number": po_no, "invoice_number": inv_no, "date": raw_date,
+            "net": (request.POST.get(f"net_{i}") or "").strip(),
+            "vat": (request.POST.get(f"vat_{i}") or "").strip(),
+            "value": (request.POST.get(f"value_{i}") or "").strip(),
+            "warnings": [], "po": po,
+        }
+        rows.append(row)
+        if not po_no:
+            if inv_no:
+                errors.append(f"Row {i + 1}: enter the PO number.")
+            continue
+        try:
+            net = _money(row["net"], "Net amount", required=False)
+            vat = _money(row["vat"], "VAT", required=False)
+            value = _money(row["value"], "PO value", required=False)
+        except ValidationError as exc:
+            errors.append(f"Row {i + 1}: {' '.join(exc.messages)}")
+            continue
+        if inv_no and net + vat == 0:
+            errors.append(f"Row {i + 1}: enter the invoice amount.")
+            continue
+        if po is None and value == 0:
+            errors.append(f"Row {i + 1}: enter the PO value for the new {po_no}.")
+            continue
+        ops.append({"po_no": po_no, "po": po, "inv_no": inv_no,
+                    "date": parse_date(raw_date), "net": net, "vat": vat, "value": value})
+
+    if errors:
+        for message in errors:
+            messages.error(request, message)
+        return _render_capture_preview(request, rows, saved.get("problems", []), saved)
+
+    name, digest = saved["name"], saved["sha256"]
+    added = created = skipped = failed = 0
+    for op in ops:
+        try:
+            with transaction.atomic():
+                po = op["po"]
+                if po is None:
+                    po = PO(number=op["po_no"], value=op["value"], date=op["date"],
+                            status=PO.Status.PENDING,
+                            note=f"Created from {name}"[:300])
+                    po.save()
+                    created += 1
+                if not op["inv_no"]:
+                    continue
+                if Invoice.objects.filter(po=po, number__iexact=op["inv_no"]).exists():
+                    skipped += 1
+                    continue
+                invoice = Invoice(po=po, number=op["inv_no"], date=op["date"],
+                                  net=op["net"], vat=op["vat"], created_by=request.user,
+                                  source_document=name, document_sha256=digest)
+                total = invoice.total
+                over = po.used + total > po.value
+                if over and not request.user.is_staff:
+                    raise ValidationError(
+                        f"{po.number}: this invoice puts the PO over its value by "
+                        f"{po.used + total - po.value:,.2f}. Ask an admin.")
+                invoice.over_limit = over
+                invoice.clean()
+                invoice.save()
+                added += 1
+        except ValidationError as exc:
+            failed += 1
+            messages.error(request, " ".join(exc.messages))
+        except IntegrityError:
+            failed += 1
+            messages.error(request, f"{op['po_no']}: that invoice number already exists on it.")
+
+    request.session.pop("capture_preview", None)
+    parts = [f"{added} invoice{'s' if added != 1 else ''} added"]
+    if created:
+        parts.append(f"{created} PO{'s' if created != 1 else ''} created")
+    if skipped:
+        parts.append(f"{skipped} already logged")
+    if failed:
+        parts.append(f"{failed} not saved")
+    level = messages.error if failed and not added else messages.success
+    level(request, "Document captured: " + ", ".join(parts) + ".")
+    return redirect("po_list")
 
 
 @login_required

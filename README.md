@@ -33,6 +33,13 @@ invoices; other users are blocked from over-invoicing.
 - **Import** (staff only, `/import/`): upload an existing tracker workbook, preview the parsed rows, then
   confirm. PO numbers already in the tracker are skipped; parsing problems are listed before you commit.
   The `import_xlsx` management command still works as a CLI fallback.
+- **Capture** (`/capture/`): drop in an invoice or purchase order — PDF, a scan/photo (JPG/PNG), or an
+  Excel workbook. The app reads it and previews what it found: if the PO is already in the tracker the
+  invoice is attached to it; if the PO is unknown it is created first. Nothing is saved until you press
+  Confirm, because OCR can misread a digit. Scanned PDFs are read with OCR built into the app (ONNX models
+  inside the `rapidocr-onnxruntime` wheel — no Tesseract or system install), roughly 5–12 s per page.
+  Each invoice records the file name and a SHA-256 of the document, so the same file is flagged if it is
+  uploaded twice.
 - **Install as an app (PWA)**: open the site in Chrome/Edge and click the install icon in the address bar,
   or on Android/iOS use the browser menu → "Add to Home screen". It launches full-screen with the KAID
   icon, and static files are cached so the shell opens instantly. PO data is never cached — it always

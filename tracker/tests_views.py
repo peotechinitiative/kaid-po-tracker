@@ -1,12 +1,15 @@
 import io
+from datetime import date
+from decimal import Decimal
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
 from openpyxl import Workbook, load_workbook
 
-from .models import PO
+from .models import PO, Invoice
 
 
 def workbook_bytes(number="PO-9001", value=1000):
@@ -14,6 +17,17 @@ def workbook_bytes(number="PO-9001", value=1000):
     ws = wb.active
     ws.append(["", "Project", "PO", "Value", "Entity", "Used", "X", "Date"])
     ws.append(["", "GEM ATP", number, value, "NG", 0, "", "01/02/2026"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def invoice_table_bytes():
+    """A spreadsheet in the shape the capture page expects: one row per invoice."""
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["PO Number", "Invoice No", "Date", "Net", "VAT", "Total"])
+    ws.append(["PO-NG010035963", "KGRNL/26/IHS/250", date(2026, 12, 1), 55000, 4125, 59125])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -51,7 +65,7 @@ class TrackerViewTests(TestCase):
         self.assertEqual(resp["Service-Worker-Allowed"], "/")
         body = resp.content.decode()
         self.assertNotIn("__VERSION__", body)
-        self.assertIn('const VERSION = "1.1.0"', body)
+        self.assertIn(f'const VERSION = "{settings.APP_VERSION}"', body)
 
     def test_offline_page_is_public(self):
         resp = self.client.get(reverse("offline"))
@@ -148,6 +162,101 @@ class TrackerViewTests(TestCase):
         self.assertContains(resp, "already in tracker")
         self.client.post(reverse("import_xlsx"), {"action": "confirm"})
         self.assertEqual(PO.objects.filter(number="PO-9001").count(), 1)
+
+    # ---- capture a PDF / scan / spreadsheet ---------------------------------
+
+    def test_capture_requires_login(self):
+        self.assertEqual(self.client.get(reverse("capture")).status_code, 302)
+
+    def _upload_invoice(self):
+        upload = SimpleUploadedFile(
+            "invoices.xlsx", invoice_table_bytes(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        return self.client.post(reverse("capture"), {"file": upload})
+
+    def test_capture_preview_shows_extracted_invoice(self):
+        self.client.force_login(self.staff)
+        resp = self._upload_invoice()
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "KGRNL/26/IHS/250")
+        self.assertContains(resp, "PO-NG010035963")
+        self.assertContains(resp, "will create PO")
+        self.assertEqual(PO.objects.count(), 0)
+
+    def test_capture_adds_invoice_to_existing_po(self):
+        po = PO.objects.create(number="PO-NG010035963", value=Decimal("1000000"))
+        self.client.force_login(self.staff)
+        self._upload_invoice()
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG010035963", "invoice_0": "KGRNL/26/IHS/250",
+            "date_0": "2026-12-01", "net_0": "55000.00", "vat_0": "4125.00", "value_0": "",
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        invoice = Invoice.objects.get(number="KGRNL/26/IHS/250")
+        self.assertEqual(invoice.po, po)
+        self.assertEqual(invoice.total, Decimal("59125.00"))
+        self.assertTrue(invoice.document_sha256)
+        self.assertEqual(PO.objects.count(), 1)
+
+    def test_capture_creates_missing_po_then_attaches_invoice(self):
+        self.client.force_login(self.staff)
+        self._upload_invoice()
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG010035963", "invoice_0": "KGRNL/26/IHS/250",
+            "date_0": "2026-12-01", "net_0": "55000.00", "vat_0": "4125.00",
+            "value_0": "59125.00",
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        po = PO.objects.get(number="PO-NG010035963")
+        self.assertEqual(po.value, Decimal("59125.00"))
+        self.assertEqual(po.invoices.count(), 1)
+        self.assertEqual(po.balance, Decimal("0.00"))
+
+    def test_capture_skips_invoice_already_logged(self):
+        po = PO.objects.create(number="PO-NG010035963", value=Decimal("1000000"))
+        Invoice.objects.create(po=po, number="KGRNL/26/IHS/250", net=Decimal("1"))
+        self.client.force_login(self.staff)
+        self._upload_invoice()
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG010035963", "invoice_0": "KGRNL/26/IHS/250",
+            "date_0": "", "net_0": "55000.00", "vat_0": "4125.00", "value_0": "",
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        self.assertEqual(po.invoices.count(), 1)
+
+    def test_capture_needs_po_value_for_a_new_po(self):
+        self.client.force_login(self.staff)
+        self._upload_invoice()
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG010035963", "invoice_0": "KGRNL/26/IHS/250",
+            "date_0": "2026-12-01", "net_0": "55000.00", "vat_0": "4125.00", "value_0": "",
+        })
+        self.assertEqual(resp.status_code, 200)  # stays on the preview
+        self.assertContains(resp, "enter the PO value")
+        self.assertEqual(PO.objects.count(), 0)
+
+    def test_capture_rejects_unsupported_file(self):
+        self.client.force_login(self.staff)
+        upload = SimpleUploadedFile("note.docx", b"not a document")
+        resp = self.client.post(reverse("capture"), {"file": upload})
+        self.assertRedirects(resp, reverse("capture"))
+
+    def test_capture_blocks_non_staff_over_limit(self):
+        viewer = get_user_model().objects.create_user("viewer", password="pw")
+        po = PO.objects.create(number="PO-NG010035963", value=Decimal("1000"))
+        self.client.force_login(viewer)
+        self._upload_invoice()
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG010035963", "invoice_0": "KGRNL/26/IHS/250",
+            "date_0": "", "net_0": "55000.00", "vat_0": "4125.00", "value_0": "",
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        self.assertFalse(po.invoices.exists())
 
 
 class ImporterRegressionTests(TestCase):

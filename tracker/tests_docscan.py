@@ -41,6 +41,13 @@ class InvoiceTextTests(SimpleTestCase):
         for raw in ("PO-NG010035963", "po ng 010035963", "PO/NG/010035963", "NG010035963"):
             self.assertEqual(docscan.normalise_po(raw), "PO-NG010035963")
 
+    def test_po_number_keeps_an_optional_suffix(self):
+        # A suffixed PO ("PO-NG010032717-1", "PO-NG010032717-DUP2") is a distinct
+        # PO, so the suffix must survive normalisation.
+        self.assertEqual(docscan.normalise_po("PO-NG010032717-1"), "PO-NG010032717-1")
+        self.assertEqual(docscan.normalise_po("PO-NG010032717-DUP2"), "PO-NG010032717-DUP2")
+        self.assertEqual(docscan.normalise_po("NG010032717-1"), "PO-NG010032717-1")
+
     def test_po_number_does_not_swallow_the_next_table_column(self):
         # Real OCR from a sideways IHS invoice: the PO number ran straight into
         # the access-reference digits of the column beside it.

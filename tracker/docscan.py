@@ -46,12 +46,14 @@ class UnsupportedDocument(ValueError):
 # patterns
 # --------------------------------------------------------------------------- #
 
-# PO numbers: PO-NG010035963, PO NG/010035963, and the bare NG010035963.
+# PO numbers: PO-NG010035963, PO NG/010035963, the bare NG010035963, and any
+# vendor suffix after the base ("PO-NG010035963-1", "PO-NG010035963-DUP2").
 # The base number is always 9 digits. Capping at 9 matters: OCR glues the next
 # table column onto the PO ("PO-NG04003776543850712...") and the old greedy
-# pattern swallowed every digit into one impossible PO number.
-_PO_RE = re.compile(r"PO[\s\-/]?NG[\s\-/]?(\d{9})", re.I)
-_NG_RE = re.compile(r"(?<![A-Z0-9])NG[\s\-/]?(\d{9})", re.I)
+# pattern swallowed every digit into one impossible PO number. Group 2 is the
+# optional "-xx" suffix and is preserved, so a suffixed PO stays distinct.
+_PO_RE = re.compile(r"PO[\s\-/]?NG[\s\-/]?(\d{9})((?:[-/][A-Za-z0-9]+)?)", re.I)
+_NG_RE = re.compile(r"(?<![A-Z0-9])NG[\s\-/]?(\d{9})((?:[-/][A-Za-z0-9]+)?)", re.I)
 
 # IHS invoice numbers look like KGRNL/26/IHS/250. Text is flattened first, so a
 # number split across two OCR lines ("KGRNL/26/IH" + "S/250") is still found.
@@ -94,11 +96,11 @@ def normalise_po(raw: str) -> str:
     for line in text.splitlines():
         m = _PO_RE.search(re.sub(r"\s+", "", line)) or _NG_RE.search(re.sub(r"\s+", "", line))
         if m:
-            return f"PO-NG{m.group(1)}"
+            return f"PO-NG{m.group(1)}{m.group(2) or ''}"
     flat = re.sub(r"\s+", "", text)
     m = _PO_RE.search(flat) or _NG_RE.search(flat)
     if m:
-        return f"PO-NG{m.group(1)}"
+        return f"PO-NG{m.group(1)}{m.group(2) or ''}"
     return text.strip().upper()
 
 

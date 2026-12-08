@@ -32,7 +32,7 @@ class PO(models.Model):
     value = models.DecimalField(**MONEY)
     opening_used = models.DecimalField(
         default=ZERO,
-        help_text="Amount already used on the old tracker sheet. Uploaded invoices count against it first.",
+        help_text="Amount used on the old tracker sheet. Reference only: it is not used in the balance.",
         **MONEY)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
     date = models.DateField(null=True, blank=True)
@@ -59,11 +59,10 @@ class PO(models.Model):
 
     @property
     def used(self):
-        # The old sheet already recorded an amount used. Uploaded invoices are
-        # counted against that figure first: an invoice inside it does not deduct
-        # again, and only invoices beyond it reduce the balance. So used is the
-        # larger of the old sheet figure and the invoices captured in the app.
-        return max(self.opening_used, self.invoiced_total)
+        # Only invoices uploaded to the app count. The old sheet's amount used is
+        # kept for reference but never added, so uploading all the invoices gives
+        # the real used and balance.
+        return self.invoiced_total
 
     @property
     def balance(self):

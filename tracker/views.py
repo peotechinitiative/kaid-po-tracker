@@ -495,12 +495,12 @@ def _capture_confirm(request):
                                   net=op["net"], vat=op["vat"], created_by=request.user,
                                   source_document=name, document_sha256=digest)
                 total = invoice.total
-                prospective = max(po.opening_used, po.invoiced_total + total)
-                over = prospective > po.value
+                used_after = po.invoiced_total + total
+                over = used_after > po.value
                 if over and not request.user.is_staff:
                     raise ValidationError(
                         f"{po.number}: this invoice puts the PO over its value by "
-                        f"{prospective - po.value:,.2f}. Ask an admin.")
+                        f"{used_after - po.value:,.2f}. Ask an admin.")
                 invoice.over_limit = over
                 invoice.clean()
                 invoice.save()
@@ -656,10 +656,10 @@ def po_detail(request, pk):
                               vat=_money(request.POST.get("vat"), "VAT", required=False), created_by=request.user)
                 if not inv.number:
                     raise ValidationError("Invoice number is required.")
-                prospective = max(po.opening_used, po.invoiced_total + inv.total)
-                over = prospective > po.value
+                used_after = po.invoiced_total + inv.total
+                over = used_after > po.value
                 if over and not request.user.is_staff:
-                    raise ValidationError(f"This invoice would put the PO over its value by {prospective - po.value:,.2f}. Ask an admin.")
+                    raise ValidationError(f"This invoice would put the PO over its value by {used_after - po.value:,.2f}. Ask an admin.")
                 inv.over_limit = over
                 inv.clean()
                 with transaction.atomic():

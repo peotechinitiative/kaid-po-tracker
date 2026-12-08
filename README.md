@@ -3,8 +3,10 @@
 Tracks purchase orders, their invoices and approve/decline decisions. Reads approval emails from
 Outlook (Microsoft 365) through Microsoft Graph. No AI service, no third-party platform.
 
-Used amount = opening amount (from your old sheet) + sum of invoices (net + VAT as calculated by IHS).
-Balance = PO value - used. Both are always calculated, never typed.
+Used amount = sum of the invoices captured in the app (net + VAT as calculated by IHS). The old
+tracker sheet's amount used is kept for reference and is not added again, so an invoice already
+counted there cannot be deducted twice. Balance = PO value - used. Both are always calculated,
+never typed. Each invoice reduces the balance until the PO is exhausted.
 
 > Status: running locally. The web app, Excel export/import, Add PO page and invoice tracking are in use;
 > the email reader and sheet importer have passing tests (`python -m unittest tracker.tests_mailparse`,
@@ -40,7 +42,8 @@ invoices; other users are blocked from over-invoicing.
   Confirm, because OCR can misread a digit. Scanned PDFs are read with OCR built into the app (ONNX models
   inside the `rapidocr-onnxruntime` wheel — no Tesseract or system install), roughly 5–12 s per page.
   Each invoice records the file name and a SHA-256 of the document, so the same file is flagged if it is
-  uploaded twice.
+  uploaded twice. A second invoice is also skipped when its number is already on the PO, or when it covers
+  exactly the same set of sites as an invoice already on that PO — the preview says so before you confirm.
 - **Invoice sites and expenses**: an IHS invoice lists one row per site. Capture rebuilds that sideways
   table from the scan and saves each row (IHS site id, customer, confirmation id, tech, allocation and RFI
   dates, audit/class, PO number, entity, PO qty, invoice number, currency, net amount, access ref, TQM

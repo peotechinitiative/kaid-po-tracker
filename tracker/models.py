@@ -30,7 +30,10 @@ class PO(models.Model):
     vendor = models.CharField(max_length=120, blank=True)
     spend_class = models.CharField(max_length=60, blank=True)
     value = models.DecimalField(**MONEY)
-    opening_used = models.DecimalField(default=ZERO, help_text="Amount already used before invoices were tracked here", **MONEY)
+    opening_used = models.DecimalField(
+        default=ZERO,
+        help_text="Amount used on the old tracker sheet. Reference only: invoices now drive used and balance.",
+        **MONEY)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.PENDING)
     date = models.DateField(null=True, blank=True)
     note = models.CharField(max_length=300, blank=True)
@@ -56,7 +59,10 @@ class PO(models.Model):
 
     @property
     def used(self):
-        return self.opening_used + self.invoiced_total
+        # The PO value is fixed. Money used is the sum of the invoices captured in
+        # the app; opening_used is the old sheet's figure and is kept for reference
+        # only, so an invoice already counted there is not deducted twice.
+        return self.invoiced_total
 
     @property
     def balance(self):

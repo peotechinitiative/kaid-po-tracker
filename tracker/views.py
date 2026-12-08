@@ -300,6 +300,31 @@ def _po_for(number):
     return PO.objects.filter(number__iexact=number).first() if number else None
 
 
+def _site_set(rows):
+    """Normalise the site codes read from a document so they can be compared."""
+    return frozenset(
+        code for code in ((row.get("site_code") or "").strip().upper()[:60] for row in rows or [])
+        if code
+    )
+
+
+def _invoice_site_set(invoice):
+    return frozenset(
+        site.site_code.strip().upper() for site in invoice.sites.all() if site.site_code
+    )
+
+
+def _matching_site_invoice(po, sites):
+    """An existing invoice on this PO that covers exactly the same sites, if any."""
+    codes = _site_set(sites)
+    if not po or not codes:
+        return None
+    for invoice in po.invoices.prefetch_related("sites"):
+        if _invoice_site_set(invoice) == codes:
+            return invoice
+    return None
+
+
 def _summary(rows):
     return {
         "invoice_count": sum(1 for r in rows if r["invoice_number"]),
@@ -362,13 +387,28 @@ def capture(request):
         }
         request.session["capture_preview"] = {**saved, "items": result["items"],
                                               "problems": result["problems"]}
-        rows = [{
-            "po_number": item["po_number"], "invoice_number": item["invoice_number"],
-            "date": item["date"], "net": item["net"], "vat": item["vat"],
-            "value": item["total"] if item["total"] != "0" else "",
-            "warnings": item.get("warnings", []), "po": _po_for(item["po_number"]),
-            "sites": item.get("sites", []),
-        } for item in result["items"]]
+        rows = []
+        for item in result["items"]:
+            po = _po_for(item["po_number"])
+            warnings = list(item.get("warnings") or [])
+            invoice_number = (item.get("invoice_number") or "").strip()
+            if po and invoice_number:
+                if po.invoices.filter(number__iexact=invoice_number).exists():
+                    warnings.append(
+                        f"Invoice {invoice_number} is already on {po.number}; it will be skipped.")
+                else:
+                    same_sites = _matching_site_invoice(po, item.get("sites"))
+                    if same_sites:
+                        warnings.append(
+                            f"The same site set ({len(_site_set(item.get('sites')))}) is already on "
+                            f"invoice {same_sites.number} for {po.number}; it will be skipped.")
+            rows.append({
+                "po_number": item["po_number"], "invoice_number": item["invoice_number"],
+                "date": item["date"], "net": item["net"], "vat": item["vat"],
+                "value": item["total"] if item["total"] != "0" else "",
+                "warnings": warnings, "po": po,
+                "sites": item.get("sites", []),
+            })
         return _render_capture_preview(request, rows, result["problems"], saved, previous)
 
     return render(request, "tracker/capture.html", {"stage": "upload"})
@@ -441,6 +481,15 @@ def _capture_confirm(request):
                     continue
                 if Invoice.objects.filter(po=po, number__iexact=op["inv_no"]).exists():
                     skipped += 1
+                    messages.info(request, f"{op['inv_no']} is already on {po.number}; skipped.")
+                    continue
+                same_sites = _matching_site_invoice(po, op["sites"])
+                if same_sites:
+                    skipped += 1
+                    messages.warning(
+                        request,
+                        f"{op['inv_no']}: the same sites are already on invoice "
+                        f"{same_sites.number} for {po.number}; skipped.")
                     continue
                 invoice = Invoice(po=po, number=op["inv_no"], date=op["date"],
                                   net=op["net"], vat=op["vat"], created_by=request.user,

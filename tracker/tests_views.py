@@ -356,6 +356,46 @@ class TrackerViewTests(TestCase):
         self.assertRedirects(resp, reverse("po_list"))
         self.assertEqual(po.invoices.count(), 1)
 
+    def test_capture_skips_invoice_with_the_same_site_set(self):
+        from unittest import mock
+
+        po = PO.objects.create(number="PO-NG040037765", value=Decimal("9632000"))
+        existing = Invoice.objects.create(
+            po=po, number="KGRNL/26/INT/236",
+            net=Decimal("3360000"), vat=Decimal("252000"))
+        InvoiceSite.objects.create(
+            invoice=existing, site_code="IHS_KAD_0935A", amount=Decimal("80000"))
+        scanned = {"items": [{
+            "po_number": "PO-NG040037765", "invoice_number": "KGRNL/26/INT/999",
+            "date": "2026-11-24", "net": "80000.00", "vat": "6000.00",
+            "total": "86000.00", "warnings": [],
+            "sites": [{"site_code": "IHS_KAD_0935A", "amount": "80000.00"}],
+        }], "problems": [], "method": "ocr", "pages": 1, "text": ""}
+        upload = SimpleUploadedFile("scan.pdf", b"%PDF-1.4 fake", content_type="application/pdf")
+        self.client.force_login(self.staff)
+        with mock.patch("tracker.views.scan_document", return_value=scanned):
+            preview = self.client.post(reverse("capture"), {"file": upload})
+        self.assertContains(preview, "same site set")
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG040037765", "invoice_0": "KGRNL/26/INT/999",
+            "date_0": "2026-11-24", "net_0": "80000.00",
+            "vat_0": "6000.00", "value_0": "",
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        self.assertEqual(po.invoices.count(), 1)
+        self.assertFalse(Invoice.objects.filter(number="KGRNL/26/INT/999").exists())
+
+    def test_used_counts_invoices_not_the_old_sheet_opening(self):
+        po = PO.objects.create(
+            number="PO-OLD", value=Decimal("1000"), opening_used=Decimal("1000"))
+        self.assertEqual(po.used, Decimal("0.00"))
+        self.assertEqual(po.balance, Decimal("1000.00"))
+        Invoice.objects.create(po=po, number="INV-1", net=Decimal("400"), vat=Decimal("30"))
+        po = PO.objects.with_totals().get(pk=po.pk)
+        self.assertEqual(po.used, Decimal("430.00"))
+        self.assertEqual(po.balance, Decimal("570.00"))
+
     def test_capture_needs_po_value_for_a_new_po(self):
         self.client.force_login(self.staff)
         self._upload_invoice()

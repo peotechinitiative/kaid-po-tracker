@@ -29,7 +29,7 @@
 </tbody></table></div>
 {% if problems %}<div class="card"><b>Check these</b>{% for p in problems %}<div class="mu neg">{{ p }}</div>{% endfor %}</div>{% endif %}
 <div class="row"><button class="p" name="action" value="confirm">Confirm and save</button><button name="action" value="cancel">Cancel</button>
-<span class="mu">New POs start as Pending. An invoice over the PO value is refused unless you are staff.</span></div>
+<span class="mu">New POs start as Pending. An invoice over the PO value is refused unless you are staff. An invoice whose number is already on the PO, or whose set of sites is already on another invoice for the same PO, is skipped as already used.</span></div>
 </form>
 {% if text %}<details class="card"><summary>Text read from the document</summary><pre style="white-space:pre-wrap;font-size:12px;margin:8px 0 0">{{ text }}</pre></details>{% endif %}
 {% else %}

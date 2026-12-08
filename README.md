@@ -62,6 +62,34 @@ invoices; other users are blocked from over-invoicing.
   `APP_VERSION` in `config/settings.py` — **bump that value when you deploy** so clients drop stale
   assets. Install prompts only appear over HTTPS (or localhost).
 
+## 1c. Phone access, one click (Windows)
+Double-click **`start-phone.bat`** in the project folder. It:
+
+1. stops any server or tunnel left over from the previous run,
+2. applies migrations and rebuilds static files,
+3. starts Django on `127.0.0.1:8000` and a Cloudflare **quick tunnel**,
+4. waits until both answer, then prints the phone URL, copies it to the clipboard,
+   saves it in `.run\phone-url.txt` and opens it in your browser.
+
+Keep the window open while you use the phone, then press **Q** to stop both. If the
+window is closed by mistake, run **`stop-phone.bat`** to clear the leftover processes.
+
+Two things to know:
+
+- A quick tunnel is account-less, so **the URL changes every time you start**. The
+  printed link is the current one; an older link stops working. The tunnel is also
+  **public** — anyone holding the link sees the login page, so treat it like a password.
+- Add `-DebugMode` (`start-phone.bat -DebugMode`) if you need Django's detailed error
+  pages while debugging. Leave it off for everyday use.
+
+For a link that never changes and is not public, use Tailscale instead: install the app
+on the PC and phone, sign in to the same tailnet, then open
+`http://<tailscale-ip-of-pc>:8000`. `tailscale serve --bg 8000` gives the HTTPS form
+(`https://<machine>.<tailnet>.ts.net`) once Serve is enabled for the tailnet in the
+admin console; HTTPS is also what allows "Add to Home screen" to install as an app.
+
+`cloudflared` must be installed once: `winget install --id Cloudflare.cloudflared`.
+
 ## 2. Connect Outlook (company mailbox)
 Ask your IT admin (or do it yourself if you have rights) to create an app registration in Microsoft Entra:
 1. App registrations > New. Name "PO Tracker". Single tenant.

@@ -20,6 +20,9 @@ msal_cache.json
 *.xlsx
 *.xlsm
 
+# Runtime files from start-phone.bat
+.run/
+
 # OS / editors
 .DS_Store
 Thumbs.db

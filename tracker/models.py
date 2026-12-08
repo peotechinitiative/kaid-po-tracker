@@ -100,11 +100,89 @@ class Invoice(models.Model):
     def total(self):
         return self.net + self.vat
 
+    @property
+    def site_total(self):
+        return self.sites.aggregate(t=Coalesce(
+            Sum("amount", output_field=DecimalField(**MONEY)),
+            Value(ZERO), output_field=DecimalField(**MONEY)))["t"]
+
+    @property
+    def expense_total(self):
+        return Expense.objects.filter(site__invoice=self).aggregate(t=Coalesce(
+            Sum("amount", output_field=DecimalField(**MONEY)),
+            Value(ZERO), output_field=DecimalField(**MONEY)))["t"]
+
+    @property
+    def unallocated(self):
+        return self.net - self.site_total
+
+    @property
+    def margin(self):
+        return self.site_total - self.expense_total
+
     def clean(self):
         if self.net is not None and self.net < 0 or self.vat is not None and self.vat < 0:
             raise ValidationError("Amounts cannot be negative.")
         if self.po_id and self.po.status in (PO.Status.DECLINED, PO.Status.CANCELLED) and not self.pk:
             raise ValidationError(f"{self.po.number} is {self.po.get_status_display().lower()}; invoices cannot be added.")
+
+
+class InvoiceSite(models.Model):
+    """One site row of an invoice, exactly as printed on the IHS invoice."""
+    invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name="sites")
+    site_code = models.CharField(max_length=60, help_text="IHS uploaded site id")
+    customer = models.CharField(max_length=60, blank=True)
+    confirmation_id = models.CharField(max_length=60, blank=True)
+    tech = models.CharField(max_length=60, blank=True)
+    allocation_date = models.DateField(null=True, blank=True)
+    sbc = models.CharField(max_length=80, blank=True)
+    rfi_date = models.DateField(null=True, blank=True)
+    asset_class = models.CharField(max_length=40, blank=True)
+    po_number = models.CharField(max_length=60, blank=True, help_text="As printed on the row")
+    entity = models.CharField(max_length=20, blank=True)
+    po_qty = models.CharField(max_length=20, blank=True)
+    invoice_number = models.CharField(max_length=60, blank=True, help_text="As printed on the row")
+    currency = models.CharField(max_length=10, blank=True)
+    amount = models.DecimalField(help_text="Total cost (net) for this site", **MONEY)
+    access_ref = models.CharField(max_length=80, blank=True)
+    access_ref_no = models.CharField(max_length=40, blank=True)
+    feedback = models.CharField(max_length=40, blank=True, help_text="e.g. 100% invoiced")
+    narration = models.TextField(blank=True, help_text="What was done on this site")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["site_code"]
+        constraints = [models.UniqueConstraint(fields=["invoice", "site_code"], name="uniq_site_per_invoice")]
+        verbose_name = "invoice site"
+
+    def __str__(self):
+        return f"{self.invoice.number} / {self.site_code}"
+
+    @property
+    def expense_total(self):
+        return self.expenses.aggregate(t=Coalesce(
+            Sum("amount", output_field=DecimalField(**MONEY)),
+            Value(ZERO), output_field=DecimalField(**MONEY)))["t"]
+
+    @property
+    def margin(self):
+        return self.amount - self.expense_total
+
+
+class Expense(models.Model):
+    site = models.ForeignKey(InvoiceSite, on_delete=models.CASCADE, related_name="expenses")
+    date = models.DateField(null=True, blank=True)
+    description = models.CharField(max_length=120, help_text="e.g. labour, transport, access")
+    amount = models.DecimalField(**MONEY)
+    narration = models.TextField(blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["date", "created_at"]
+
+    def __str__(self):
+        return f"{self.site.site_code}: {self.description} {self.amount}"
 
 
 class Email(models.Model):

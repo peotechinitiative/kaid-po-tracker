@@ -1,0 +1,50 @@
+{% extends "tracker/base.html" %}{% block body %}
+<a href="{% url 'po_detail' po.pk %}">&larr; {{ po.number }}</a>
+<h1>Invoice {{ invoice.number }}</h1>
+<div class="mu">{{ po.number }} &middot; {{ po.project|default:"No project" }}{% if po.vendor %} &middot; {{ po.vendor }}{% endif %}{% if invoice.date %} &middot; {{ invoice.date }}{% endif %}{% if invoice.source_document %} &middot; from {{ invoice.source_document }}{% endif %}</div>
+
+<div class="cards">
+<div class="c"><span class="mu">Invoice net</span><b>&#8358;{{ invoice.net|floatformat:2 }}</b></div>
+<div class="c"><span class="mu">VAT</span><b>&#8358;{{ invoice.vat|floatformat:2 }}</b></div>
+<div class="c"><span class="mu">Invoice total</span><b>&#8358;{{ invoice.total|floatformat:2 }}</b></div>
+<div class="c"><span class="mu">Allocated to {{ sites|length }} site{{ sites|length|pluralize }}</span><b>&#8358;{{ site_total|floatformat:2 }}</b></div>
+<div class="c"><span class="mu">Left to allocate</span><b {% if unallocated %}class="neg"{% endif %}>&#8358;{{ unallocated|floatformat:2 }}</b></div>
+<div class="c"><span class="mu">Expenses recorded</span><b>&#8358;{{ expense_total|floatformat:2 }}</b></div>
+<div class="c"><span class="mu">Margin so far</span><b {% if margin < 0 %}class="neg"{% endif %}>&#8358;{{ margin|floatformat:2 }}</b></div>
+</div>
+{% if unallocated %}<div class="msg error">The site amounts differ from the invoice net by &#8358;{{ unallocated|floatformat:2 }}. That is fine while you are still entering sites, but check it before treating the invoice as fully allocated.</div>{% endif %}
+
+<div class="card"><b>Sites on this invoice</b>
+<p class="mu">Tap a site to record what was spent there and its narration. Amounts are net, as printed on the invoice; the VAT stays on the invoice total.</p>
+<div class="wrap"><table style="min-width:820px"><thead><tr>
+<th>IHS site id</th><th>Customer</th><th>Confirmation ID</th><th>Allocation</th><th>RFI / BT</th><th>Class</th><th class="n">Amount</th><th>Access ref</th><th class="n">Spent</th><th class="n">Margin</th><th>Narration</th><th></th>
+</tr></thead><tbody>
+{% for s in sites %}<tr>
+<td><a href="{% url 'site_detail' s.pk %}">{{ s.site_code }}</a></td>
+<td>{{ s.customer }}</td>
+<td>{{ s.confirmation_id }}</td>
+<td>{{ s.allocation_date|default:"" }}</td>
+<td>{{ s.rfi_date|default:"" }}</td>
+<td>{{ s.asset_class }}</td>
+<td class="n">{{ s.amount|floatformat:2 }}</td>
+<td>{{ s.access_ref }}{% if s.access_ref_no %} / {{ s.access_ref_no }}{% endif %}</td>
+<td class="n">{{ s.spent|floatformat:2 }}</td>
+<td class="n{% if s.profit < 0 %} neg{% endif %}">{{ s.profit|floatformat:2 }}</td>
+<td>{{ s.narration|truncatechars:40 }}</td>
+<td>{% if user.is_staff %}<form method="post" onsubmit="return confirm('Remove {{ s.site_code }} from this invoice?')">{% csrf_token %}<input type="hidden" name="action" value="delete_site"><input type="hidden" name="site" value="{{ s.pk }}"><button>Remove</button></form>{% endif %}</td>
+</tr>
+{% empty %}<tr><td colspan="12" class="mu">No sites on this invoice yet. Upload the invoice PDF with Capture, or add one below.</td></tr>{% endfor %}
+</tbody></table></div>
+</div>
+
+<div class="card"><b>Add a site</b>
+<form method="post" class="row">{% csrf_token %}<input type="hidden" name="action" value="add_site">
+<input name="site_code" placeholder="IHS site id, e.g. IHS_LAG_0934" required style="min-width:220px">
+<input name="amount" inputmode="decimal" placeholder="Net amount" required style="width:120px">
+<input name="narration" placeholder="Narration (optional)" style="flex:1;min-width:180px">
+<button class="p">Add site</button></form>
+<div class="mu">Use this to add a site the scan missed. To add many at once, upload the invoice again with Capture.</div>
+</div>
+
+{% if user.is_staff %}<div class="card"><form method="post" onsubmit="return confirm('Delete invoice {{ invoice.number }} and all its sites and expenses?')">{% csrf_token %}<input type="hidden" name="action" value="delete_invoice"><button>Delete this invoice</button></form></div>{% endif %}
+{% endblock %}

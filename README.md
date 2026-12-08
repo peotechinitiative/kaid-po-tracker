@@ -41,6 +41,14 @@ invoices; other users are blocked from over-invoicing.
   inside the `rapidocr-onnxruntime` wheel — no Tesseract or system install), roughly 5–12 s per page.
   Each invoice records the file name and a SHA-256 of the document, so the same file is flagged if it is
   uploaded twice.
+- **Invoice sites and expenses**: an IHS invoice lists one row per site. Capture rebuilds that sideways
+  table from the scan and saves each row (IHS site id, customer, confirmation id, tech, allocation and RFI
+  dates, audit/class, PO number, entity, PO qty, invoice number, currency, net amount, access ref, TQM
+  feedback). Click a PO, then an invoice, to see its sites and what has been spent on each. Click a site to
+  edit its amount, dates and narration, and to add any number of expense lines (labour, transport, access,
+  materials). The invoice page shows allocated vs invoice net, total expenses and margin; a missing site
+  stands out as "left to allocate" rather than being silently lost. Add a site manually from the invoice
+  page if a scan row was unreadable.
 - **Install as an app (PWA)**: open the site in Chrome/Edge and click the install icon in the address bar,
   or on Android/iOS use the browser menu → "Add to Home screen". It launches full-screen with the KAID
   icon, and static files are cached so the shell opens instantly. PO data is never cached — it always

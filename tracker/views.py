@@ -8,7 +8,8 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DatabaseError, IntegrityError, connection, transaction
-from django.db.models import Q
+from django.db.models import DecimalField, F, Q, Sum, Value
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.templatetags.static import static
@@ -22,7 +23,7 @@ from openpyxl.utils import get_column_letter
 from .docscan import ALLOWED_EXTS, UnsupportedDocument, normalise_po, scan_document
 from .forms import POForm
 from .importer import IMPORT_EXTS, parse_document
-from .models import PO, Finding, Invoice
+from .models import PO, Expense, Finding, Invoice, InvoiceSite
 
 MAX_IMPORT_BYTES = 20 * 1024 * 1024
 MAX_IMPORT_ROWS = 5000
@@ -366,6 +367,7 @@ def capture(request):
             "date": item["date"], "net": item["net"], "vat": item["vat"],
             "value": item["total"] if item["total"] != "0" else "",
             "warnings": item.get("warnings", []), "po": _po_for(item["po_number"]),
+            "sites": item.get("sites", []),
         } for item in result["items"]]
         return _render_capture_preview(request, rows, result["problems"], saved, previous)
 
@@ -383,6 +385,7 @@ def _capture_confirm(request):
         count = 0
 
     rows, ops, errors = [], [], []
+    preview_items = saved.get("items") or []
     for i in range(count):
         po_no = normalise_po(request.POST.get(f"po_{i}", ""))
         inv_no = (request.POST.get(f"invoice_{i}") or "").strip().upper()
@@ -414,7 +417,8 @@ def _capture_confirm(request):
             errors.append(f"Row {i + 1}: enter the PO value for the new {po_no}.")
             continue
         ops.append({"po_no": po_no, "po": po, "inv_no": inv_no,
-                    "date": parse_date(raw_date), "net": net, "vat": vat, "value": value})
+                    "date": parse_date(raw_date), "net": net, "vat": vat, "value": value,
+                    "sites": preview_items[i].get("sites", []) if i < len(preview_items) else []})
 
     if errors:
         for message in errors:
@@ -450,6 +454,8 @@ def _capture_confirm(request):
                 invoice.over_limit = over
                 invoice.clean()
                 invoice.save()
+                if op["sites"]:
+                    _save_scanned_sites(invoice, op["sites"])
                 added += 1
         except ValidationError as exc:
             failed += 1
@@ -469,6 +475,116 @@ def _capture_confirm(request):
     level = messages.error if failed and not added else messages.success
     level(request, "Document captured: " + ", ".join(parts) + ".")
     return redirect("po_list")
+
+
+def _save_scanned_sites(invoice, rows):
+    """Copy the site rows read from a document onto a newly saved invoice."""
+    fields = {
+        "customer": 60, "confirmation_id": 60, "tech": 60, "sbc": 80,
+        "asset_class": 40, "po_number": 60, "entity": 20, "po_qty": 20,
+        "invoice_number": 60, "currency": 10, "access_ref": 80,
+        "access_ref_no": 40, "feedback": 40,
+    }
+    seen = set()
+    for row in rows:
+        code = (row.get("site_code") or "").strip().upper()[:60]
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        try:
+            amount = _money(row.get("amount"), "Site amount", required=False)
+        except ValidationError:
+            amount = Decimal("0")
+        InvoiceSite.objects.create(
+            invoice=invoice, site_code=code, amount=amount or Decimal("0"),
+            allocation_date=parse_date(row.get("allocation_date") or "") or None,
+            rfi_date=parse_date(row.get("rfi_date") or "") or None,
+            **{name: (row.get(name) or "").strip()[:length]
+               for name, length in fields.items()},
+        )
+
+
+@login_required
+def invoice_detail(request, pk):
+    invoice = get_object_or_404(Invoice.objects.select_related("po"), pk=pk)
+    if request.method == "POST":
+        act = request.POST.get("action")
+        try:
+            if act == "add_site":
+                code = (request.POST.get("site_code") or "").strip().upper()
+                if not code:
+                    raise ValidationError("Enter the IHS site id.")
+                if invoice.sites.filter(site_code__iexact=code).exists():
+                    raise ValidationError(f"{code} is already on this invoice.")
+                InvoiceSite.objects.create(
+                    invoice=invoice, site_code=code,
+                    amount=_money(request.POST.get("amount"), "Site amount"),
+                    narration=request.POST.get("narration", "").strip())
+                messages.success(request, f"{code} added to {invoice.number}.")
+            elif act == "delete_site" and request.user.is_staff:
+                site = get_object_or_404(InvoiceSite, pk=request.POST.get("site"), invoice=invoice)
+                site.delete()
+                messages.success(request, f"{site.site_code} removed.")
+            elif act == "delete_invoice" and request.user.is_staff:
+                number, po_pk = invoice.number, invoice.po_id
+                invoice.delete()
+                messages.success(request, f"Invoice {number} deleted.")
+                return redirect("po_detail", pk=po_pk)
+            else:
+                raise ValidationError("That action is not allowed.")
+        except ValidationError as exc:
+            messages.error(request, " ".join(exc.messages))
+        return redirect("invoice_detail", pk=pk)
+
+    sites = invoice.sites.annotate(spent=Coalesce(
+        Sum("expenses__amount", output_field=DecimalField(max_digits=16, decimal_places=2)),
+        Value(Decimal("0")), output_field=DecimalField(max_digits=16, decimal_places=2))
+    ).annotate(profit=F("amount") - F("spent"))
+    return render(request, "tracker/invoice_detail.html", {
+        "invoice": invoice, "po": invoice.po, "sites": sites,
+        "site_total": invoice.site_total, "unallocated": invoice.unallocated,
+        "expense_total": invoice.expense_total, "margin": invoice.margin,
+    })
+
+
+@login_required
+def site_detail(request, pk):
+    site = get_object_or_404(
+        InvoiceSite.objects.select_related("invoice", "invoice__po"), pk=pk)
+    if request.method == "POST":
+        act = request.POST.get("action")
+        try:
+            if act == "update":
+                site.amount = _money(request.POST.get("amount"), "Site amount")
+                site.allocation_date = parse_date(request.POST.get("allocation_date", "")) or None
+                site.rfi_date = parse_date(request.POST.get("rfi_date", "")) or None
+                site.narration = request.POST.get("narration", "").strip()
+                site.save()
+                messages.success(request, f"{site.site_code} updated.")
+            elif act == "expense":
+                Expense.objects.create(
+                    site=site,
+                    date=parse_date(request.POST.get("date", "")) or None,
+                    description=(request.POST.get("description") or "").strip()[:120],
+                    amount=_money(request.POST.get("amount"), "Expense amount"),
+                    narration=request.POST.get("narration", "").strip(),
+                    created_by=request.user)
+                messages.success(request, "Expense added.")
+            elif act == "delete_expense" and request.user.is_staff:
+                expense = get_object_or_404(Expense, pk=request.POST.get("expense"), site=site)
+                expense.delete()
+                messages.success(request, "Expense deleted.")
+            else:
+                raise ValidationError("That action is not allowed.")
+        except ValidationError as exc:
+            messages.error(request, " ".join(exc.messages))
+        return redirect("site_detail", pk=pk)
+
+    return render(request, "tracker/site_detail.html", {
+        "site": site, "invoice": site.invoice, "po": site.invoice.po,
+        "expenses": site.expenses.select_related("created_by").all(),
+        "expense_total": site.expense_total, "margin": site.margin,
+    })
 
 
 @login_required

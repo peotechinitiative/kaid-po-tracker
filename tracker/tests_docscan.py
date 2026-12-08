@@ -211,6 +211,56 @@ class PdfTests(SimpleTestCase):
         self.assertEqual(item["vat"], "252000.00")
         self.assertEqual(item["total"], "3612000.00")
 
+    def test_site_schedule_is_rebuilt_from_ocr_boxes(self):
+        headers = ["IHS Updated Site id", "Customer", "Confirmation ID", "Tech",
+                   "Allocation", "SBC", "RFI date", "Audit", "PO Number",
+                   "Entity", "PO Qty", "Invoice no", "Currency",
+                   "Total cost (NET)", "Access ref", "TQM Feedback"]
+        rows = [[
+            "IHS_KAD_0935A", "PTMA", "IHS_KAD_0935A", "PTMA", "8-Oct-26",
+            "Kaid Global", "12-Oct-26", "Closed", "PO-NG040037765", "INT",
+            "112", "KGRNL/26/INT/236", "NGN", "80,000.00",
+            "IHSREF/261012075801", "100% invoiced",
+        ], [
+            "IHS_KAD_0848A", "PTMA", "IHS_KAD_0848A", "PTMA", "8-Oct-26",
+            "Kaid Global", "13-Oct-26", "Closed", "PO-NG040037765", "INI",
+            "112", "KGRNL/26/INT/236", "NGN", "80,000.00",
+            "IHSREF/261013074350", "100% Invoiced",
+        ], [
+            "IHS_KAD_1023A", "PTMA", "IHS_KAD_1023A", "PTMA", "8-Oct-26",
+            "Kaid Global", "13-Oct-26", "Closed", "PO-NG040037765", "INT",
+            "112", "KGRNL/26/INT/236", "NGN", "80,000.00",
+            "IHSREF/261013074351", "100% invoiced",
+        ], [
+            "IHS_KAD_1070A", "PTMA", "IHS_KAD_1070A", "PTMA", "8-Oct-26",
+            "Kaid Global", "13-Oct-26", "Closed", "PO-NG040037765", "INT",
+            "112", "KGRNL/26/INT/236", "NGN", "80.000.00",
+            "IHSREF/261013074352", "100% invoiced",
+        ]]
+        boxes = []
+        for row_index, values in enumerate([headers] + rows):
+            for column, text in enumerate(values):
+                boxes.append({"text": text, "cx": 100 + column * 130,
+                              "cy": 100 + row_index * 30, "w": 90, "h": 10})
+
+        sites = docscan.sites_from_boxes(boxes)
+        self.assertEqual(len(sites), 4)
+        first = sites[0]
+        self.assertEqual(first["site_code"], "IHS_KAD_0935A")
+        self.assertEqual(first["customer"], "PTMA")
+        self.assertEqual(first["confirmation_id"], "IHS_KAD_0935A")
+        self.assertEqual(first["allocation_date"], "2026-10-08")
+        self.assertEqual(first["rfi_date"], "2026-10-12")
+        self.assertEqual(first["po_number"], "PO-NG040037765")
+        self.assertEqual(first["invoice_number"], "KGRNL/26/INT/236")
+        self.assertEqual(first["amount"], "80000.00")
+        self.assertEqual(first["access_ref"], "IHSREF/261012075801")
+        self.assertEqual(first["feedback"], "100% invoiced")
+        # One-character OCR slips in an otherwise constant column are corrected.
+        self.assertEqual(sites[1]["entity"], "INT")
+        # A row whose amount OCR'd as 80.000.00 (dots for thousands) is kept.
+        self.assertEqual(sites[3]["amount"], "80000.00")
+
     def test_scanned_pdf_goes_through_ocr(self):
         try:
             import pymupdf
@@ -223,16 +273,18 @@ class PdfTests(SimpleTestCase):
         data = doc.tobytes()
         seen = {}
 
-        def fake_ocr(image_bytes):
+        def fake_boxes(image_bytes):
             seen["called"] = True
-            return ["PO-NG010035963", "KGRNL/26/IHS/250", "1,000.00", "Total 1,075.00"]
+            texts = ["PO-NG010035963", "KGRNL/26/IHS/250", "1,000.00", "Total 1,075.00"]
+            return [{"text": text, "cx": 100, "cy": 20 + i * 20, "w": 120, "h": 10}
+                    for i, text in enumerate(texts)]
 
-        original = docscan.ocr_image
-        docscan.ocr_image = fake_ocr
+        original = docscan.ocr_boxes
+        docscan.ocr_boxes = fake_boxes
         try:
             result = docscan.scan_document("scan.pdf", data)
         finally:
-            docscan.ocr_image = original
+            docscan.ocr_boxes = original
         self.assertTrue(seen.get("called"))
         self.assertEqual(result["method"], "ocr")
         self.assertEqual(result["items"][0]["po_number"], "PO-NG010035963")

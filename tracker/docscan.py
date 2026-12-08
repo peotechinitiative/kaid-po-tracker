@@ -141,7 +141,8 @@ def _mk_date(y, m, d):
 
 
 def _month(name: str):
-    return _MONTHS.get(name.lower()[:4]) or _MONTHS.get(name.lower()[:3])
+    key = name.lower().replace("0", "o")  # OCR writes 0ct for Oct
+    return _MONTHS.get(key[:4]) or _MONTHS.get(key[:3])
 
 
 def _dates_in_line(line: str):
@@ -289,15 +290,18 @@ def _get_engine():
     return _engine
 
 
-def ocr_image(data: bytes):
-    """OCR one image (bytes) and return its lines, top to bottom."""
+def ocr_boxes(data: bytes):
+    """OCR one image (bytes) and return text boxes with positions.
+
+    Coordinates let the sideways site schedule on an IHS invoice be rebuilt
+    into rows and columns instead of one jumbled stream of cells.
+    """
     import numpy as np
     from PIL import Image
 
     image = Image.open(io.BytesIO(data)).convert("RGB")
-    array = np.array(image)
-    result, _elapse = _get_engine()(array)
-    lines = []
+    result, _elapse = _get_engine()(np.array(image))
+    boxes = []
     for box, text, score in result or []:
         try:
             score = float(score)
@@ -306,9 +310,359 @@ def ocr_image(data: bytes):
         if score < OCR_MIN_SCORE:
             continue
         text = str(text).strip()
-        if text:
-            lines.append(text)
-    return lines
+        if not text:
+            continue
+        xs = [point[0] for point in box]
+        ys = [point[1] for point in box]
+        boxes.append({"text": text, "cx": sum(xs) / 4, "cy": sum(ys) / 4,
+                      "w": max(xs) - min(xs), "h": max(ys) - min(ys)})
+    return boxes
+
+
+def ocr_image(data: bytes):
+    """OCR one image (bytes) and return its lines in the engine's order."""
+    return [box["text"] for box in ocr_boxes(data)]
+
+
+# ---- sideways IHS site schedule ------------------------------------------- #
+#
+# An IHS invoice lists one row per site: IHS id, customer, confirmation id,
+# tech, allocation date, SBC, RFI date, asset class, PO number, entity, PO qty,
+# invoice number, currency, total cost, access ref, TQM feedback. CamScanner
+# stores the table rotated a quarter turn. Read upright, the cells of a row
+# come out in a jumbled order; read sideways, OCR returns 16 cells per row in
+# the printed order but with broken line structure. The helpers below rotate
+# the page and rebuild the grid from the box positions.
+
+SITE_MIN_ROWS = 2
+SITE_MIN_CELLS = 8
+SITE_CODE_RE = re.compile(r"^[A-Z]{2,4}_[A-Z]{2,4}_[A-Z0-9]{2,8}$")
+
+SITE_FIELDS = ("site_code", "customer", "confirmation_id", "tech",
+               "allocation_date", "sbc", "rfi_date", "asset_class",
+               "po_number", "entity", "po_qty", "invoice_number", "currency",
+               "amount", "access_ref", "access_ref_no", "feedback")
+
+# Fallback when the header row was not read: the printed column order.
+SITE_FIXED_ORDER = ("site_code", "customer", "confirmation_id", "tech",
+                    "allocation_date", "sbc", "rfi_date", "asset_class",
+                    "po_number", "entity", "po_qty", "invoice_number",
+                    "currency", "amount", "access", "invoiced")
+
+
+def _median(values):
+    import statistics
+
+    values = list(values)
+    return statistics.median(values) if values else 0
+
+
+def _rotate_png(data: bytes, clockwise=True):
+    from PIL import Image
+
+    image = Image.open(io.BytesIO(data))
+    transpose = getattr(Image, "Transpose", Image)
+    image = image.transpose(transpose.ROTATE_270 if clockwise else transpose.ROTATE_90)
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _looks_rotated(boxes) -> bool:
+    if len(boxes) < 10:
+        return False
+    return _median(b["h"] for b in boxes) > 1.4 * _median(b["w"] for b in boxes)
+
+
+def _boxes_to_rows(boxes):
+    """Group boxes into visual rows (y is nearly constant within a row)."""
+    tol = max(10.0, min(40.0, 1.1 * _median(b["h"] for b in boxes)))
+    rows = []
+    for box in sorted(boxes, key=lambda b: b["cy"]):
+        for row in rows:
+            if abs(row["cy"] - box["cy"]) <= tol:
+                row["items"].append(box)
+                row["cy"] = sum(b["cy"] for b in row["items"]) / len(row["items"])
+                break
+        else:
+            rows.append({"cy": box["cy"], "items": [box]})
+    return sorted(rows, key=lambda r: r["cy"])
+
+
+def _clean_site_code(text) -> str:
+    code = re.sub(r"[\s|]+", "", str(text or "")).upper()
+    return code if SITE_CODE_RE.match(code) else ""
+
+
+def _is_site_row(row) -> bool:
+    if len(row["items"]) < SITE_MIN_CELLS:
+        return False
+    return any(_clean_site_code(box["text"]) for box in row["items"])
+
+
+def _column_centers(rows):
+    values = sorted(box["cx"] for row in rows for box in row["items"])
+    gap = max(18.0, min(45.0, 1.3 * _median(
+        box["h"] for row in rows for box in row["items"])))
+    groups = []
+    for value in values:
+        if groups and value - groups[-1][-1] <= gap:
+            groups[-1].append(value)
+        else:
+            groups.append([value])
+    return [sum(group) / len(group) for group in groups]
+
+
+def _field_for_header(text) -> str:
+    label = re.sub(r"[^a-z0-9]+", " ", str(text).lower()).strip()
+    if "site" in label and "id" in label:
+        return "site_code"
+    if "customer" in label:
+        return "customer"
+    if "confirmation" in label:
+        return "confirmation_id"
+    if re.search(r"\btech\b", label):
+        return "tech"
+    if "allocation" in label:
+        return "allocation_date"
+    if "sbc" in label:
+        return "sbc"
+    if "rfi" in label or label.startswith("bt"):
+        return "rfi_date"
+    if "asset" in label or "audit" in label or "class" in label:
+        return "asset_class"
+    if "po number" in label or label.startswith("po no") or label.startswith("ponumber"):
+        return "po_number"
+    if "entity" in label:
+        return "entity"
+    if "qty" in label:
+        return "po_qty"
+    if "invoice" in label:
+        return "invoice_number"
+    if "currency" in label or "reporting" in label:
+        return "currency"
+    if "total" in label or "cost" in label:
+        return "amount"
+    if "access" in label:
+        return "access"
+    if "tqm" in label or "invoiced" in label or "feedback" in label:
+        return "invoiced"
+    return ""
+
+
+def _header_map(rows, columns):
+    """Map data columns to fields using the printed header row."""
+    for row in rows:
+        cells = sorted(row["items"], key=lambda b: b["cx"])
+        text = " ".join(cell["text"] for cell in cells).lower()
+        if len(cells) < SITE_MIN_CELLS or "customer" not in text:
+            continue
+        if "confirmation" not in text and "invoice" not in text:
+            continue
+        mapping = {}
+        for index, centre in enumerate(columns):
+            best = min(cells, key=lambda c: abs(c["cx"] - centre))
+            if abs(best["cx"] - centre) <= 110:
+                field = _field_for_header(best["text"])
+                if field:
+                    mapping[index] = field
+        if len(mapping) >= 10:
+            return mapping
+    return {}
+
+
+def _fixed_map(columns):
+    if len(columns) == len(SITE_FIXED_ORDER):
+        return dict(enumerate(SITE_FIXED_ORDER))
+    return {}
+
+
+def _site_date(text):
+    for dt in _dates_in_line(str(text or "")):
+        return dt
+    return None
+
+
+def _site_amount(text):
+    text = str(text or "")
+    match = _MONEY_RE.search(text)
+    if match:
+        return _dec(match.group(0))
+    # OCR sometimes prints the thousands separator as a dot, not a comma:
+    # 80.000.00 instead of 80,000.00. Read the last dot as the decimal point.
+    match = re.search(r"(?<![\d.])(\d{1,3}(?:\.\d{3})+)(?:\.(\d{1,2}))?(?![\d])", text)
+    if match:
+        whole = match.group(1).replace(".", "")
+        return _dec(whole + ("." + match.group(2) if match.group(2) else ""))
+    return None
+
+
+def _norm_access_ref(text):
+    flat = re.sub(r"\s+", "", str(text or "").upper())
+    match = re.search(r"([A-Z]{0,5}REF)/?(\d{6,})", flat)
+    return f"IHSREF/{match.group(2)}" if match else ""
+
+
+def _norm_feedback(text):
+    text = re.sub(r"\s*%\s*", "% ", str(text or "").strip())
+    return re.sub(r"\s+", " ", text)
+
+
+def _norm_site_date(value):
+    if isinstance(value, date):
+        return value
+    if not value:
+        return None
+    return _site_date(value)
+
+
+def sites_from_boxes(boxes):
+    """Rebuild the site table from OCR boxes. Pure function, testable."""
+    rows = _boxes_to_rows(boxes)
+    site_rows = [row for row in rows if _is_site_row(row)]
+    if len(site_rows) < SITE_MIN_ROWS:
+        return []
+
+    columns = _column_centers(site_rows)
+    mapping = _header_map(rows, columns) or _fixed_map(columns)
+    if not mapping:
+        return []
+
+    sites = []
+    for row in site_rows:
+        record = {field: "" for field in SITE_FIELDS}
+        for box in row["items"]:
+            index = min(range(len(columns)), key=lambda i: abs(columns[i] - box["cx"]))
+            field = mapping.get(index, "")
+            text = box["text"].strip()
+            if not text:
+                continue
+            if field == "access":
+                for part in re.split(r"\s+", text):
+                    ref = _norm_access_ref(part)
+                    if ref:
+                        record["access_ref"] = ref
+                    elif re.fullmatch(r"\d{5,}", part):
+                        record["access_ref_no"] = part
+            elif field == "invoiced":
+                record["feedback"] = text
+            elif field:
+                record[field] = (record[field] + " " + text).strip() if record[field] else text
+
+        # Content overrides: these values are distinctive enough that a column
+        # that drifted by one should still not misplace them.
+        for box in row["items"]:
+            text = box["text"].strip()
+            upper = text.upper()
+            code = _clean_site_code(text)
+            if not record["site_code"] and code:
+                record["site_code"] = code
+            if not record["po_number"] and "PO-NG" in upper.replace(" ", ""):
+                record["po_number"] = normalise_po(text)
+            if not record["invoice_number"]:
+                match = _INV_RE.search(upper.replace(" ", ""))
+                if match:
+                    record["invoice_number"] = match.group(1)
+            if not record["access_ref"]:
+                record["access_ref"] = _norm_access_ref(text)
+            if not record["feedback"] and "INVOICED" in upper:
+                record["feedback"] = text
+
+        record["site_code"] = _clean_site_code(record["site_code"])
+        if not record["site_code"]:
+            continue
+
+        dates = [_site_date(box["text"]) for box in row["items"]]
+        dates = [dt for dt in dates if dt]
+        if not record["allocation_date"] and dates:
+            record["allocation_date"] = dates[0]
+        if not record["rfi_date"] and len(dates) >= 2:
+            record["rfi_date"] = dates[1]
+        record["allocation_date"] = _norm_site_date(record["allocation_date"])
+        record["rfi_date"] = _norm_site_date(record["rfi_date"])
+
+        if not record["amount"]:
+            money = [_site_amount(box["text"]) for box in row["items"]]
+            money = [value for value in money if value and value > 0]
+            record["amount"] = max(money) if money else None
+        else:
+            record["amount"] = _site_amount(record["amount"])
+        if not record["amount"]:
+            continue
+
+        record["allocation_date"] = record["allocation_date"].isoformat() if record["allocation_date"] else ""
+        record["rfi_date"] = record["rfi_date"].isoformat() if record["rfi_date"] else ""
+        record["amount"] = _s(record["amount"])
+        record["access_ref"] = _norm_access_ref(record["access_ref"]) or ""
+        record["feedback"] = _norm_feedback(record["feedback"])
+        record["po_number"] = normalise_po(record["po_number"]) if record["po_number"] else ""
+        sites.append(record)
+
+    _smooth_repeated(sites)
+    return _dedupe_sites(sites)
+
+
+def _one_edit(first, second):
+    if first == second:
+        return True
+    if abs(len(first) - len(second)) > 1:
+        return False
+    i = 0
+    while i < min(len(first), len(second)) and first[i] == second[i]:
+        i += 1
+    if len(first) == len(second):
+        return first[i + 1:] == second[i + 1:]
+    if len(first) > len(second):
+        return first[i + 1:] == second[i:]
+    return first[i:] == second[i + 1:]
+
+
+def _smooth_repeated(sites):
+    """Fix a one-character OCR slip in a column that is otherwise constant.
+
+    INT -> INI happens on crowded scans; correcting it from the majority avoids
+    making the user fix 42 rows by hand. Only values seen once are touched.
+    """
+    from collections import Counter
+
+    for field in ("entity", "currency", "asset_class", "customer", "tech", "sbc", "po_qty"):
+        values = [site[field] for site in sites if site.get(field)]
+        counts = Counter(values)
+        if len(counts) < 2:
+            continue
+        majority, majority_count = counts.most_common(1)[0]
+        if majority_count < 3 or len(majority) < 2:
+            continue
+        for site in sites:
+            value = site.get(field, "")
+            if value and value != majority and counts[value] == 1 and _one_edit(value, majority):
+                site[field] = majority
+
+
+def _dedupe_sites(sites):
+    seen, out = set(), []
+    for site in sites:
+        key = (site["site_code"], site.get("invoice_number", ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(site)
+    return out
+
+
+def extract_page_sites(png: bytes):
+    """Return (site rows, boxes used as page text) for one rendered page."""
+    boxes = ocr_boxes(png)
+    if _looks_rotated(boxes):
+        # The schedule is printed sideways. OCR it again after rotating, at a
+        # higher dpi because the table text is small.
+        for clockwise in (True, False):
+            rotated = ocr_boxes(_rotate_png(png, clockwise))
+            sites = sites_from_boxes(rotated)
+            if sites:
+                return sites, rotated
+        return [], boxes
+    return sites_from_boxes(boxes), boxes
 
 
 # --------------------------------------------------------------------------- #
@@ -316,13 +670,14 @@ def ocr_image(data: bytes):
 # --------------------------------------------------------------------------- #
 
 def read_pdf(data: bytes):
-    """Return (lines, method, pages). Uses the text layer when there is one."""
+    """Return (lines, method, pages, sites). Uses the text layer when there is one."""
     import pymupdf
 
     doc = pymupdf.open(stream=data, filetype="pdf")
     if doc.needs_pass:
         raise UnsupportedDocument("That PDF is password protected.")
-    lines, text_pages, ocr_pages = [], 0, 0
+    lines, sites = [], []
+    text_pages, ocr_pages = 0, 0
     pages = 0
     for index, page in enumerate(doc):
         if index >= MAX_PAGES:
@@ -333,7 +688,10 @@ def read_pdf(data: bytes):
             lines.extend([ln.strip() for ln in text.splitlines() if ln.strip()])
             text_pages += 1
         else:
-            lines.extend(ocr_image(page.get_pixmap(dpi=OCR_DPI).tobytes("png")))
+            png = page.get_pixmap(dpi=OCR_DPI).tobytes("png")
+            page_sites, boxes = extract_page_sites(png)
+            lines.extend(box["text"] for box in boxes)
+            sites.extend(page_sites)
             ocr_pages += 1
         if _complete(analyse(lines)) and _has_trusted_total(lines):
             break
@@ -343,7 +701,7 @@ def read_pdf(data: bytes):
         method = "ocr"
     else:
         method = "pdf-text"
-    return lines, method, pages
+    return lines, method, pages, sites
 
 
 def read_workbook(name: str, data: bytes):
@@ -546,16 +904,22 @@ def scan_document(name: str, data: bytes):
 
     problems = []
     pages = 1
+    sites = []
     if ext in PDF_EXTS:
-        lines, method, pages = read_pdf(data)
+        lines, method, pages, sites = read_pdf(data)
         items = [analyse(lines)]
     elif ext in IMAGE_EXTS:
-        lines, method = ocr_image(data), "ocr"
+        sites, boxes = extract_page_sites(data)
+        lines, method = [box["text"] for box in boxes], "ocr"
         items = [analyse(lines)]
     else:
         lines, tables = read_workbook(name, data)
         method = "spreadsheet-table" if tables else "spreadsheet"
         items = tables or [analyse(lines)]
+
+    for item in items:
+        item.setdefault("sites", [])
+    _attach_sites(items, sites)
 
     for index, item in enumerate(items, start=1):
         if not item["po_number"]:
@@ -567,3 +931,23 @@ def scan_document(name: str, data: bytes):
         "pages": pages,
         "text": "\n".join(lines)[:8000],
     }
+
+
+def _attach_sites(items, sites):
+    """Give each invoice the site rows that carry its invoice number."""
+    if not sites:
+        return
+    by_invoice = {}
+    for site in sites:
+        key = (site.get("invoice_number") or "").upper().replace(" ", "")
+        by_invoice.setdefault(key, []).append(site)
+    matched = False
+    for item in items:
+        key = (item.get("invoice_number") or "").upper().replace(" ", "")
+        if key in by_invoice:
+            item["sites"] = by_invoice[key]
+            matched = True
+    if not matched and len(items) == 1:
+        # A scan often prints the invoice number once, in the table's header
+        # block, and OCR may read it slightly differently in the rows.
+        items[0]["sites"] = sites

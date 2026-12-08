@@ -9,7 +9,7 @@ from django.test import TestCase
 from django.urls import reverse
 from openpyxl import Workbook, load_workbook
 
-from .models import PO, Invoice
+from .models import PO, Expense, Invoice, InvoiceSite
 
 
 def workbook_bytes(number="PO-9001", value=1000):
@@ -192,6 +192,97 @@ class TrackerViewTests(TestCase):
         upload = SimpleUploadedFile("notes.docx", b"not a sheet")
         resp = self.client.post(reverse("import_xlsx"), {"file": upload})
         self.assertRedirects(resp, reverse("import_xlsx"))
+
+    # ---- invoice sites and expenses -----------------------------------------
+
+    def _invoice_with_site(self):
+        po = PO.objects.create(number="PO-NG040037765", value=Decimal("9632000"))
+        invoice = Invoice.objects.create(po=po, number="KGRNL/26/INT/236",
+                                          net=Decimal("3360000"), vat=Decimal("252000"))
+        site = InvoiceSite.objects.create(invoice=invoice, site_code="IHS_KAD_0935A",
+                                          customer="PTMA", amount=Decimal("80000"),
+                                          allocation_date=date(2026, 10, 8))
+        return po, invoice, site
+
+    def test_invoice_detail_lists_sites_and_totals(self):
+        _, invoice, site = self._invoice_with_site()
+        self.client.force_login(self.staff)
+        resp = self.client.get(reverse("invoice_detail", args=[invoice.pk]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "IHS_KAD_0935A")
+        self.assertContains(resp, "PTMA")
+        self.assertContains(resp, "80000.00")
+        self.assertContains(resp, "3280000.00")  # left to allocate
+
+    def test_site_page_records_expenses_and_narration(self):
+        _, invoice, site = self._invoice_with_site()
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse("site_detail", args=[site.pk]), {
+            "action": "update", "amount": "80000.00",
+            "allocation_date": "2026-10-08", "rfi_date": "2026-10-12",
+            "narration": "Replaced faulty rectifier",
+        })
+        self.assertRedirects(resp, reverse("site_detail", args=[site.pk]))
+        site.refresh_from_db()
+        self.assertEqual(site.narration, "Replaced faulty rectifier")
+        self.assertEqual(site.rfi_date, date(2026, 10, 12))
+
+        resp = self.client.post(reverse("site_detail", args=[site.pk]), {
+            "action": "expense", "date": "2026-10-09",
+            "description": "Transport", "amount": "15000.00",
+            "narration": "Two trips",
+        })
+        self.assertRedirects(resp, reverse("site_detail", args=[site.pk]))
+        self.assertEqual(site.expenses.count(), 1)
+        self.assertEqual(site.expense_total, Decimal("15000.00"))
+        self.assertEqual(site.margin, Decimal("65000.00"))
+        resp = self.client.get(reverse("site_detail", args=[site.pk]))
+        self.assertContains(resp, "Transport")
+
+    def test_invoice_page_adds_a_site_manually(self):
+        _, invoice, _ = self._invoice_with_site()
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse("invoice_detail", args=[invoice.pk]), {
+            "action": "add_site", "site_code": "ihs_lag_0934",
+            "amount": "80000.00", "narration": "",
+        })
+        self.assertRedirects(resp, reverse("invoice_detail", args=[invoice.pk]))
+        self.assertTrue(invoice.sites.filter(site_code="IHS_LAG_0934").exists())
+
+    def test_capture_saves_scanned_sites_with_the_invoice(self):
+        from unittest import mock
+
+        po = PO.objects.create(number="PO-NG040037765", value=Decimal("9632000"))
+        scanned = {"items": [{
+            "po_number": "PO-NG040037765", "invoice_number": "KGRNL/26/INT/236",
+            "date": "2026-11-23", "net": "3360000.00", "vat": "252000.00",
+            "total": "3612000.00", "warnings": [],
+            "sites": [{"site_code": "IHS_KAD_0935A", "customer": "PTMA",
+                       "confirmation_id": "IHS_KAD_0935A",
+                       "allocation_date": "2026-10-08", "rfi_date": "2026-10-12",
+                       "asset_class": "Closed", "po_number": "PO-NG040037765",
+                       "entity": "INT", "po_qty": "112",
+                       "invoice_number": "KGRNL/26/INT/236", "currency": "NGN",
+                       "amount": "80000.00", "access_ref": "IHSREF/261012075801",
+                       "access_ref_no": "", "feedback": "100% invoiced"}],
+        }], "problems": [], "method": "ocr", "pages": 2, "text": ""}
+        upload = SimpleUploadedFile("scan.pdf", b"%PDF-1.4 fake", content_type="application/pdf")
+        self.client.force_login(self.staff)
+        with mock.patch("tracker.views.scan_document", return_value=scanned):
+            self.client.post(reverse("capture"), {"file": upload})
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG040037765", "invoice_0": "KGRNL/26/INT/236",
+            "date_0": "2026-11-23", "net_0": "3360000.00",
+            "vat_0": "252000.00", "value_0": "",
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        invoice = Invoice.objects.get(number="KGRNL/26/INT/236")
+        site = invoice.sites.get()
+        self.assertEqual(site.site_code, "IHS_KAD_0935A")
+        self.assertEqual(site.amount, Decimal("80000.00"))
+        self.assertEqual(site.allocation_date, date(2026, 10, 8))
+        self.assertEqual(site.access_ref, "IHSREF/261012075801")
 
     # ---- capture a PDF / scan / spreadsheet ---------------------------------
 

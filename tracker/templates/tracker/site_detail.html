@@ -1,0 +1,49 @@
+{% extends "tracker/base.html" %}{% block body %}
+<a href="{% url 'invoice_detail' invoice.pk %}">&larr; Invoice {{ invoice.number }}</a>
+<h1>{{ site.site_code }}</h1>
+<div class="mu">{{ po.number }} &middot; {{ po.project|default:"No project" }}{% if site.customer %} &middot; {{ site.customer }}{% endif %}{% if site.asset_class %} &middot; {{ site.asset_class }}{% endif %}</div>
+
+<div class="cards">
+<div class="c"><span class="mu">Billed for this site</span><b>&#8358;{{ site.amount|floatformat:2 }}</b></div>
+<div class="c"><span class="mu">Spent so far</span><b>&#8358;{{ expense_total|floatformat:2 }}</b></div>
+<div class="c"><span class="mu">Margin</span><b {% if margin < 0 %}class="neg"{% endif %}>&#8358;{{ margin|floatformat:2 }}</b></div>
+</div>
+
+<div class="card"><b>As printed on the invoice</b>
+<div class="wrap"><table style="min-width:620px"><tbody>
+<tr><th>Confirmation ID</th><td>{{ site.confirmation_id|default:"" }}</td><th>Tech</th><td>{{ site.tech|default:"" }}</td></tr>
+<tr><th>SBC</th><td>{{ site.sbc|default:"" }}</td><th>Entity</th><td>{{ site.entity|default:"" }}</td></tr>
+<tr><th>PO number on row</th><td>{{ site.po_number|default:"" }}</td><th>PO qty</th><td>{{ site.po_qty|default:"" }}</td></tr>
+<tr><th>Invoice number on row</th><td>{{ site.invoice_number|default:"" }}</td><th>Currency</th><td>{{ site.currency|default:"" }}</td></tr>
+<tr><th>Access ref</th><td>{{ site.access_ref|default:"" }}{% if site.access_ref_no %} / {{ site.access_ref_no }}{% endif %}</td><th>TQM feedback</th><td>{{ site.feedback|default:"" }}</td></tr>
+</tbody></table></div>
+</div>
+
+<div class="card"><b>Amount, dates and narration</b>
+<form method="post" class="row">{% csrf_token %}<input type="hidden" name="action" value="update">
+<label class="mu">Net amount<br><input name="amount" value="{{ site.amount }}" inputmode="decimal" required style="width:130px"></label>
+<label class="mu">Allocation date<br><input type="date" name="allocation_date" value="{{ site.allocation_date|date:'Y-m-d' }}"></label>
+<label class="mu">RFI / BT date<br><input type="date" name="rfi_date" value="{{ site.rfi_date|date:'Y-m-d' }}"></label>
+<label class="mu" style="flex:1;min-width:220px">Narration<br><textarea name="narration" rows="3" style="width:100%" placeholder="What was done on this site">{{ site.narration }}</textarea></label>
+<div style="align-self:flex-end"><button class="p">Save site</button></div>
+</form>
+</div>
+
+<div class="card"><b>Expenses on this site</b>
+<p class="mu">Record what KAID actually spent here: labour, transport, access, materials. Several entries are allowed.</p>
+<div class="wrap"><table style="min-width:640px"><thead><tr><th>Date</th><th>Description</th><th class="n">Amount</th><th>Narration</th><th>By</th><th></th></tr></thead><tbody>
+{% for e in expenses %}<tr>
+<td>{{ e.date|default:"" }}</td><td>{{ e.description }}</td><td class="n">{{ e.amount|floatformat:2 }}</td>
+<td>{{ e.narration }}</td><td class="mu">{{ e.created_by.username|default:"" }}</td>
+<td>{% if user.is_staff %}<form method="post" onsubmit="return confirm('Delete this expense?')">{% csrf_token %}<input type="hidden" name="action" value="delete_expense"><input type="hidden" name="expense" value="{{ e.pk }}"><button>Delete</button></form>{% endif %}</td>
+</tr>
+{% empty %}<tr><td colspan="6" class="mu">No expenses recorded for this site yet.</td></tr>{% endfor %}
+</tbody></table></div>
+<form method="post" class="row">{% csrf_token %}<input type="hidden" name="action" value="expense">
+<input type="date" name="date" aria-label="Expense date">
+<input name="description" placeholder="Description, e.g. labour" required style="min-width:160px">
+<input name="amount" inputmode="decimal" placeholder="Amount" required style="width:120px">
+<input name="narration" placeholder="Narration (optional)" style="flex:1;min-width:180px">
+<button class="p">Add expense</button></form>
+</div>
+{% endblock %}

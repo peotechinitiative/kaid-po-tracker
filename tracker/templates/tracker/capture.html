@@ -9,10 +9,10 @@
 <div class="c"><span class="mu">Existing POs</span><b>{{ existing_count }}</b></div>
 <div class="c"><span class="mu">Warnings</span><b {% if warning_count %}class="neg"{% endif %}>{{ warning_count }}</b></div>
 </div>
-<p class="mu">Nothing is saved yet. OCR can misread digits, so check the PO number, invoice number and amounts against the document, then confirm. A row with no invoice number just creates the PO.</p>
+<p class="mu">Nothing is saved yet. OCR can misread digits, so check the PO number, invoice number and amounts against the document, then confirm. A row with no invoice number just creates the PO. Site rows read from an IHS invoice are saved with it; you can edit them on the invoice page afterwards.</p>
 <form method="post">{% csrf_token %}<input type="hidden" name="count" value="{{ rows|length }}">
 <div class="wrap"><table>
-<thead><tr><th>PO number</th><th>Invoice no.</th><th>Date</th><th class="n">Net</th><th class="n">VAT</th><th class="n">PO value</th><th>Match</th></tr></thead>
+<thead><tr><th>PO number</th><th>Invoice no.</th><th>Date</th><th class="n">Net</th><th class="n">VAT</th><th class="n">PO value</th><th class="n">Sites</th><th>Match</th></tr></thead>
 <tbody>
 {% for r in rows %}<tr>
 <td><input name="po_{{ forloop.counter0 }}" value="{{ r.po_number }}" style="width:150px" aria-label="PO number"></td>
@@ -21,10 +21,11 @@
 <td><input name="net_{{ forloop.counter0 }}" value="{{ r.net }}" inputmode="decimal" class="n" style="width:110px" aria-label="Net amount"></td>
 <td><input name="vat_{{ forloop.counter0 }}" value="{{ r.vat }}" inputmode="decimal" class="n" style="width:100px" aria-label="VAT"></td>
 <td><input name="value_{{ forloop.counter0 }}" value="{{ r.value }}" inputmode="decimal" class="n" style="width:120px" aria-label="PO value" {% if r.po %}disabled placeholder="existing"{% endif %}></td>
+<td class="n">{% if r.sites %}{{ r.sites|length }}{% else %}&mdash;{% endif %}</td>
 <td>{% if r.po %}<span class="b {{ r.po.status }}">{{ r.po.get_status_display }}</span><div class="mu">balance &#8358;{{ r.po.balance|floatformat:2 }}</div>{% else %}<span class="b pending">will create PO</span>{% endif %}
 {% for w in r.warnings %}<div class="mu neg">{{ w }}</div>{% endfor %}</td>
 </tr>
-{% empty %}<tr><td colspan="7" class="mu">Nothing usable was found in that document.</td></tr>{% endfor %}
+{% empty %}<tr><td colspan="8" class="mu">Nothing usable was found in that document.</td></tr>{% endfor %}
 </tbody></table></div>
 {% if problems %}<div class="card"><b>Check these</b>{% for p in problems %}<div class="mu neg">{{ p }}</div>{% endfor %}</div>{% endif %}
 <div class="row"><button class="p" name="action" value="confirm">Confirm and save</button><button name="action" value="cancel">Cancel</button>

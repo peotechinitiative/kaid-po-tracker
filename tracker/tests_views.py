@@ -386,6 +386,82 @@ class TrackerViewTests(TestCase):
         self.assertEqual(po.invoices.count(), 1)
         self.assertFalse(Invoice.objects.filter(number="KGRNL/26/INT/999").exists())
 
+    def test_near_match_flags_extra_zero_typo_as_strong(self):
+        from .views import _po_near_matches
+
+        PO.objects.create(number="PO-NG0800003283", value=Decimal("677250"))
+        matches = _po_near_matches("PO-NG080003283")
+        self.assertTrue(any(m["number"] == "PO-NG0800003283" and m["strong"] for m in matches))
+
+    def test_near_match_flags_letter_digit_typo_as_strong(self):
+        from .views import _po_near_matches
+
+        PO.objects.create(number="PO-NG040027365-1", value=Decimal("264750"))
+        matches = _po_near_matches("PO-NGG40027365-1")
+        self.assertTrue(any(m["number"] == "PO-NG040027365-1" and m["strong"] for m in matches))
+
+    def test_near_match_does_not_mark_a_different_po_as_strong(self):
+        from .views import _po_near_matches
+
+        # PO-NG040035963 and PO-NG010035963 are genuinely different POs that
+        # differ by one digit; the other must only ever be a weak suggestion.
+        PO.objects.create(number="PO-NG040035963", value=Decimal("1000"))
+        matches = _po_near_matches("PO-NG010035963")
+        self.assertTrue(matches)
+        self.assertFalse(any(m["strong"] for m in matches))
+
+    def test_capture_preview_offers_existing_po_for_a_typo(self):
+        from unittest import mock
+
+        po = PO.objects.create(number="PO-NG0800003283", value=Decimal("677250"))
+        scanned = {"items": [{
+            "po_number": "PO-NG080003283", "invoice_number": "KGRNL/26/GICL/233",
+            "date": "2026-11-25", "net": "630000.00", "vat": "47250.00",
+            "total": "677250.00", "warnings": [], "sites": [],
+        }], "problems": [], "method": "ocr", "pages": 1, "text": ""}
+        upload = SimpleUploadedFile("scan.pdf", b"%PDF-1.4 fake", content_type="application/pdf")
+        self.client.force_login(self.staff)
+        with mock.patch("tracker.views.scan_document", return_value=scanned):
+            preview = self.client.post(reverse("capture"), {"file": upload})
+        self.assertContains(preview, "Use existing PO-NG0800003283")
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG080003283", "match_0": "PO-NG0800003283",
+            "invoice_0": "KGRNL/26/GICL/233",
+            "date_0": "2026-11-25", "net_0": "630000.00",
+            "vat_0": "47250.00", "value_0": "",
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        self.assertEqual(PO.objects.count(), 1)
+        self.assertEqual(po.invoices.count(), 1)
+        self.assertEqual(Invoice.objects.get().po, po)
+
+    def test_capture_creates_the_po_when_no_match_is_chosen(self):
+        from unittest import mock
+
+        po = PO.objects.create(number="PO-NG0800003283", value=Decimal("677250"))
+        scanned = {"items": [{
+            "po_number": "PO-NG080003283", "invoice_number": "KGRNL/26/GICL/233",
+            "date": "2026-11-25", "net": "630000.00", "vat": "47250.00",
+            "total": "677250.00", "warnings": [], "sites": [],
+        }], "problems": [], "method": "ocr", "pages": 1, "text": ""}
+        upload = SimpleUploadedFile("scan.pdf", b"%PDF-1.4 fake", content_type="application/pdf")
+        self.client.force_login(self.staff)
+        with mock.patch("tracker.views.scan_document", return_value=scanned):
+            self.client.post(reverse("capture"), {"file": upload})
+        resp = self.client.post(reverse("capture"), {
+            "action": "confirm", "count": "1",
+            "po_0": "PO-NG080003283", "match_0": "",
+            "invoice_0": "KGRNL/26/GICL/233",
+            "date_0": "2026-11-25", "net_0": "630000.00",
+            "vat_0": "47250.00", "value_0": "677250.00",
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        # Explicit "create new" leaves the original untouched and makes a new PO.
+        self.assertEqual(PO.objects.count(), 2)
+        self.assertTrue(PO.objects.filter(number="PO-NG080003283").exists())
+        self.assertEqual(po.invoices.count(), 0)
+
     def test_used_comes_only_from_uploaded_invoices(self):
         po = PO.objects.create(
             number="PO-OLD", value=Decimal("1000"), opening_used=Decimal("900"))

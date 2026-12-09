@@ -1,5 +1,6 @@
 import hashlib
 import io
+import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -334,6 +335,78 @@ def _po_for(number):
     return PO.objects.filter(number__iexact=number).first() if number else None
 
 
+def _po_digits(number):
+    """The digits and letters after NG, with separators and suffix dropped.
+
+    Used only to look for a near-match: OCR and spreadsheets add or drop a
+    zero ("PO-NG0800003283" vs "PO-NG080003283") and read 0/G or 1/l wrong.
+    """
+    core = re.sub(r"[^A-Z0-9]", "", str(number).upper())
+    core = re.sub(r"^(PO)?NG", "", core)
+    return core.split("-")[0].split("DUP")[0]
+
+
+def _levenshtein(a, b):
+    if a == b:
+        return 0
+    if not a or not b:
+        return max(len(a), len(b))
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1,
+                               previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+# OCR/typing often confuses these; treat them as the same when close.
+_HOMOGLYPHS = str.maketrans({"O": "0", "Q": "0", "G": "0", "I": "1", "L": "1", "S": "5", "B": "8", "Z": "2"})
+
+
+def _po_canon(number):
+    """Digits only, homoglyphs folded to digits, zeros dropped.
+
+    Two numbers that differ only by a stray "0" or by a 0/G or 1/l misread
+    canon to the same string, so they are almost certainly the same PO.
+    """
+    core = _po_digits(number).translate(_HOMOGLYPHS)
+    return core.replace("0", "")
+
+
+def _po_near_matches(number, limit=3, max_distance=1):
+    """Existing POs whose number is one slip away from this one.
+
+    Returns a list of ``{"number", "strong"}``. A *strong* match differs only
+    by zero-padding or a 0/G-style misread (very likely the same PO, so the
+    preview preselects it to stop a duplicate). A *weak* match just differs by
+    one digit (could be a genuinely different PO), so it is only offered and
+    the default stays "create new".
+    """
+    core = _po_digits(number)
+    if not core:
+        return []
+    wanted = core.translate(_HOMOGLYPHS)
+    wanted_canon = _po_canon(number)
+    scored = []
+    for po in PO.objects.all().only("id", "number", "archived_at"):
+        other = _po_digits(po.number)
+        if not other:
+            continue
+        if abs(len(core) - len(other)) > 1:
+            continue
+        distance = _levenshtein(wanted, other.translate(_HOMOGLYPHS))
+        if distance > max_distance:
+            continue
+        strong = bool(wanted_canon) and wanted_canon == _po_canon(po.number)
+        scored.append((0 if strong else 1, distance, po.number,
+                       {"number": po.number, "strong": strong,
+                        "archived": po.archived_at is not None}))
+    scored.sort(key=lambda row: (row[0], row[1], row[2]))
+    return [entry for _rank, _distance, _number, entry in scored[:limit]]
+
+
 def _site_set(rows):
     """Normalise the site codes read from a document so they can be compared."""
     return frozenset(
@@ -360,10 +433,14 @@ def _matching_site_invoice(po, sites):
 
 
 def _summary(rows):
+    def strong_near(r):
+        return any(n["strong"] for n in (r.get("near") or []))
+
     return {
         "invoice_count": sum(1 for r in rows if r["invoice_number"]),
-        "new_po_count": sum(1 for r in rows if r["po_number"] and not r["po"]),
-        "existing_count": sum(1 for r in rows if r["po"]),
+        "new_po_count": sum(1 for r in rows
+                            if r["po_number"] and not r["po"] and not strong_near(r)),
+        "existing_count": sum(1 for r in rows if r["po"] or strong_near(r)),
         "warning_count": sum(len(r.get("warnings") or []) for r in rows),
     }
 
@@ -446,6 +523,7 @@ def capture(request):
                 "date": item["date"], "net": item["net"], "vat": item["vat"],
                 "value": item["total"] if item["total"] != "0" else "",
                 "warnings": warnings, "missing": missing, "po": po,
+                "near": _po_near_matches(item["po_number"]) if not po else [],
                 "sites": item.get("sites", []),
             })
         return _render_capture_preview(request, rows, result["problems"], saved, previous)
@@ -467,6 +545,11 @@ def _capture_confirm(request):
     preview_items = saved.get("items") or []
     for i in range(count):
         po_no = normalise_po(request.POST.get(f"po_{i}", ""))
+        # The preview lets the user attach to a near-match existing PO instead
+        # of creating a duplicate; that choice wins over the typed number.
+        chosen = (request.POST.get(f"match_{i}") or "").strip()
+        if chosen:
+            po_no = chosen
         inv_no = (request.POST.get(f"invoice_{i}") or "").strip().upper()
         raw_date = (request.POST.get(f"date_{i}") or "").strip()
         po = _po_for(po_no)

@@ -593,8 +593,11 @@ def ocr_image(data: bytes):
 # the page and rebuild the grid from the box positions.
 
 SITE_MIN_ROWS = 2
-SITE_MIN_CELLS = 8
+SITE_MIN_CELLS = 5
 SITE_CODE_RE = re.compile(r"^[A-Z]{2,4}_[A-Z]{2,4}_[A-Z0-9]{2,8}$")
+# Some invoices print the IHS site id without separators ("IHSEDO1266R") or
+# with only one ("IHSNIG_1122R"). They are the same site as "IHS_EDO_1266R".
+IHS_CODE_RE = re.compile(r"^IHS[ _]?([A-Z]{2,6})[ _]?([0-9O]{3,6})([A-Z]?)$")
 
 SITE_FIELDS = ("site_code", "customer", "confirmation_id", "tech",
                "allocation_date", "sbc", "rfi_date", "asset_class",
@@ -649,6 +652,12 @@ def _boxes_to_rows(boxes):
 
 def _clean_site_code(text) -> str:
     code = re.sub(r"[\s|]+", "", str(text or "")).upper()
+    compact = IHS_CODE_RE.match(code)
+    if compact:
+        state, digits, suffix = compact.groups()
+        # OCR reads the digit 0 as the letter O in site ids surprisingly often.
+        digits = digits.replace("O", "0")
+        return f"IHS_{state}_{digits}{suffix}"
     return code if SITE_CODE_RE.match(code) else ""
 
 
@@ -724,7 +733,7 @@ def _header_map(rows, columns):
                 field = _field_for_header(best["text"])
                 if field:
                     mapping[index] = field
-        if len(mapping) >= 10:
+        if len(mapping) >= 4:
             return mapping
     return {}
 
@@ -782,9 +791,10 @@ def sites_from_boxes(boxes):
         return []
 
     columns = _column_centers(site_rows)
+    # A short table (IHS id, customer, PO, qty, invoice, amount) does not match
+    # the 16-column schedule, so an empty mapping is fine: the distinctive
+    # values below (site id, PO, invoice, amount) are found by content.
     mapping = _header_map(rows, columns) or _fixed_map(columns)
-    if not mapping:
-        return []
 
     sites = []
     for row in site_rows:
@@ -815,8 +825,10 @@ def sites_from_boxes(boxes):
             code = _clean_site_code(text)
             if not record["site_code"] and code:
                 record["site_code"] = code
-            if not record["po_number"] and "PO-NG" in upper.replace(" ", ""):
-                record["po_number"] = normalise_po(text)
+            if not record["po_number"]:
+                flat = upper.replace(" ", "")
+                if _PO_RE.search(flat) or _NG_RE.search(flat):
+                    record["po_number"] = normalise_po(text)
             if not record["invoice_number"]:
                 match = _INV_RE.search(upper.replace(" ", ""))
                 if match:
@@ -853,7 +865,8 @@ def sites_from_boxes(boxes):
         record["amount"] = _s(record["amount"])
         record["access_ref"] = _norm_access_ref(record["access_ref"]) or ""
         record["feedback"] = _norm_feedback(record["feedback"])
-        record["po_number"] = normalise_po(record["po_number"]) if record["po_number"] else ""
+        record["po_number"] = (normalise_po(re.sub(r"\s+", "", record["po_number"]))
+                               if record["po_number"] else "")
         sites.append(record)
 
     _smooth_repeated(sites)
@@ -883,7 +896,8 @@ def _smooth_repeated(sites):
     """
     from collections import Counter
 
-    for field in ("entity", "currency", "asset_class", "customer", "tech", "sbc", "po_qty"):
+    for field in ("entity", "currency", "asset_class", "customer", "tech", "sbc",
+                  "po_qty", "po_number"):
         values = [site[field] for site in sites if site.get(field)]
         counts = Counter(values)
         if len(counts) < 2:
@@ -1218,9 +1232,12 @@ def scan_document(name: str, data: bytes):
         item.setdefault("sites", [])
         item.setdefault("missing", [])
     _attach_sites(items, sites)
+    _sites_must_fit_the_invoice(items)
 
     for item in items:
         if item.get("invoice_number") and not item.get("sites"):
+            if any("adds up to more" in note for note in item["missing"]):
+                continue
             item["missing"].append(
                 "Site rows: no site table detected in this document; add sites on the invoice page.")
 
@@ -1254,3 +1271,23 @@ def _attach_sites(items, sites):
         # A scan often prints the invoice number once, in the table's header
         # block, and OCR may read it slightly differently in the rows.
         items[0]["sites"] = sites
+
+
+def _sites_must_fit_the_invoice(items):
+    """Never attach site rows that add up to more than the invoice itself.
+
+    A multi-page scan can carry a summary table of the same sites as well as
+    the invoice lines. Attaching both doubles the allocation, so when the rows
+    read higher than the invoice net they are dropped and the user is told.
+    """
+    for item in items:
+        rows = item.get("sites") or []
+        if not rows or not item.get("net"):
+            continue
+        net = _dec(item["net"])
+        total = sum((_dec(row.get("amount")) or Decimal("0")) for row in rows)
+        if net is not None and total > net + Decimal("0.01"):
+            item["sites"] = []
+            item["missing"].append(
+                "Site rows: the site table adds up to more than the invoice net, "
+                "so it was not attached; add sites on the invoice page.")

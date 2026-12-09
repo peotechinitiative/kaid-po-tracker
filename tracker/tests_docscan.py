@@ -268,6 +268,59 @@ class PdfTests(SimpleTestCase):
         # A row whose amount OCR'd as 80.000.00 (dots for thousands) is kept.
         self.assertEqual(sites[3]["amount"], "80000.00")
 
+    def test_compact_site_ids_are_given_underscores(self):
+        # The id must always come out as IHS_<state>_<number>[suffix].
+        self.assertEqual(docscan._clean_site_code("IHSEDO1266R"), "IHS_EDO_1266R")
+        self.assertEqual(docscan._clean_site_code("IHS EDO127OR"), "IHS_EDO_1270R")
+        self.assertEqual(docscan._clean_site_code("IHSEDO_1285R"), "IHS_EDO_1285R")
+        self.assertEqual(docscan._clean_site_code("IHSNIG_1122R"), "IHS_NIG_1122R")
+        self.assertEqual(docscan._clean_site_code("IHS_KWA_1038R"), "IHS_KWA_1038R")
+        self.assertEqual(docscan._clean_site_code("IHS_IMO_13038"), "IHS_IMO_13038")
+
+    def test_short_site_table_is_rebuilt(self):
+        # A GICL invoice prints a compact table, not the 16-column IHS
+        # schedule: site id, customer, PO, qty, invoice, total.
+        header = ["Site id", "Customer", "PONumber", "POQty", "Invoice no", "COSt(NET)"]
+        rows = [
+            ["IHSEDO1266R", "GICL", "NG080003283", "61", "KGRNL/26/GICL/233", "90,000.00"],
+            ["IHS EDO127OR", "GICL", "NG080003283", "61", "KGRNL/26/GICL/233", "90,000.00"],
+            ["IHSEDO1282R", "GICL", "NG080003283", "61", "KGRNL/26/GICL/233", "90,000.00"],
+        ]
+        boxes = []
+        for row_index, values in enumerate([header] + rows):
+            for column, text in enumerate(values):
+                boxes.append({"text": text, "cx": 100 + column * 130,
+                              "cy": 100 + row_index * 30, "w": 90, "h": 10})
+
+        sites = docscan.sites_from_boxes(boxes)
+        self.assertEqual([s["site_code"] for s in sites],
+                         ["IHS_EDO_1266R", "IHS_EDO_1270R", "IHS_EDO_1282R"])
+        self.assertEqual(sites[0]["amount"], "90000.00")
+        self.assertEqual(sites[0]["po_number"], "PO-NG080003283")
+        self.assertEqual(sites[0]["invoice_number"], "KGRNL/26/GICL/233")
+
+    def test_site_rows_above_the_invoice_net_are_not_attached(self):
+        items = [{
+            "net": "140000.00",
+            "sites": [{"site_code": "IHS_IMO_0988A", "amount": "140000.00"},
+                      {"site_code": "IHS_IMO_1303B", "amount": "140000.00"}],
+            "missing": [],
+        }]
+        docscan._sites_must_fit_the_invoice(items)
+        self.assertEqual(items[0]["sites"], [])
+        self.assertTrue(any("adds up to more" in note for note in items[0]["missing"]))
+
+    def test_site_rows_equal_to_the_invoice_net_are_kept(self):
+        items = [{
+            "net": "140000.00",
+            "sites": [{"site_code": "IHS_IMO_0988A", "amount": "120000.00"},
+                      {"site_code": "IHS_IMO_1303B", "amount": "20000.00"}],
+            "missing": [],
+        }]
+        docscan._sites_must_fit_the_invoice(items)
+        self.assertEqual(len(items[0]["sites"]), 2)
+        self.assertEqual(items[0]["missing"], [])
+
     def test_scanned_pdf_goes_through_ocr(self):
         try:
             import pymupdf

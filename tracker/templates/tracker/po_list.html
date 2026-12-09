@@ -15,8 +15,42 @@
 <a class="btn" href="{% url 'po_archive' %}">Archive</a>
 {% if user.is_staff %}<a class="btn" href="{% url 'import_xlsx' %}">Import</a>{% endif %}
 </div>
-<div class="wrap"><table><thead><tr><th>PO</th><th>Project</th><th>Entity</th><th class="n">PO value</th><th class="n">Used</th><th class="n">Balance</th><th class="n">Used %</th><th>Status</th></tr></thead><tbody>
-{% for p in rows %}<tr><td><a href="{% url 'po_detail' p.pk %}">{{ p.number }}</a></td><td>{{ p.project }}</td><td>{{ p.entity }}</td><td class="n">{{ p.value|floatformat:"0g" }}</td><td class="n">{{ p.used|floatformat:"0g" }}</td>
-<td class="n {% if p.balance < 0 %}neg{% endif %}">{{ p.balance|floatformat:"0g" }}</td><td class="n">{{ p.pct|floatformat:0 }}%</td><td><span class="b {{ p.status }}">{{ p.get_status_display }}</span></td></tr>
-{% empty %}<tr><td colspan="8">No purchase orders match.</td></tr>{% endfor %}</tbody></table></div>
+<form method="post" action="{% url 'po_bulk' %}" id="po-bulk">{% csrf_token %}
+<div class="toolbar" id="bulk-bar" hidden>
+<span class="mu"><b id="sel-count">0</b> selected</span>
+<button class="p" name="action" value="archive">Archive selected</button>
+<span class="mu">or</span>
+<select name="status" aria-label="Status">{% for v,l in statuses %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select>
+<button name="action" value="set_status">Set status</button>
+</div>
+<div class="wrap"><table><thead><tr><th style="width:26px"><input type="checkbox" id="check-all" aria-label="Select all purchase orders"></th><th>PO</th><th>Project</th><th>Entity</th><th class="n">PO value</th><th class="n">Used</th><th class="n">Balance</th><th class="n">Used %</th><th>Status</th></tr></thead><tbody>
+{% for p in rows %}<tr>
+<td><input type="checkbox" name="selected" value="{{ p.pk }}" class="po-check" aria-label="Select {{ p.number }}"></td>
+<td><a href="{% url 'po_detail' p.pk %}">{{ p.number }}</a></td><td>{{ p.project }}</td><td>{{ p.entity }}</td><td class="n">{{ p.value|floatformat:"0g" }}</td><td class="n">{{ p.used|floatformat:"0g" }}</td>
+<td class="n {% if p.balance < 0 %}neg{% endif %}">{{ p.balance|floatformat:"0g" }}</td><td class="n">{{ p.pct|floatformat:0 }}%</td>
+<td class="nowrap"><span class="b {{ p.status }}">{{ p.get_status_display }}</span> <a class="btn" href="{% url 'po_edit' p.pk %}">Edit</a></td></tr>
+{% empty %}<tr><td colspan="9">No purchase orders match.</td></tr>{% endfor %}</tbody></table></div>
+</form>
+<script>
+(function () {
+  var form = document.getElementById("po-bulk");
+  if (!form) return;
+  var all = document.getElementById("check-all");
+  var boxes = Array.prototype.slice.call(form.querySelectorAll(".po-check"));
+  var bar = document.getElementById("bulk-bar");
+  var count = document.getElementById("sel-count");
+  function refresh() {
+    var n = boxes.filter(function (b) { return b.checked; }).length;
+    count.textContent = n;
+    bar.hidden = n === 0;
+    if (all) all.checked = n > 0 && n === boxes.length;
+  }
+  boxes.forEach(function (b) { b.addEventListener("change", refresh); });
+  if (all) all.addEventListener("change", function () {
+    boxes.forEach(function (b) { b.checked = all.checked; });
+    refresh();
+  });
+  refresh();
+})();
+</script>
 {% endblock %}

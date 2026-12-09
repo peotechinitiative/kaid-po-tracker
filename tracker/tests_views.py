@@ -118,6 +118,82 @@ class TrackerViewTests(TestCase):
         self.assertContains(resp, "already exists")
         self.assertEqual(PO.objects.count(), 1)
 
+    def test_dashboard_has_checkbox_and_edit_button_per_po(self):
+        po = PO.objects.create(number="PO-3001", value=10)
+        self.client.force_login(self.staff)
+        resp = self.client.get(reverse("po_list"))
+        self.assertContains(resp, 'name="selected"')
+        self.assertContains(resp, 'id="check-all"')
+        self.assertContains(resp, reverse("po_edit", args=[po.pk]))
+
+    def test_edit_po_requires_login(self):
+        po = PO.objects.create(number="PO-3002", value=10)
+        resp = self.client.get(reverse("po_edit", args=[po.pk]))
+        self.assertEqual(resp.status_code, 302)
+
+    def test_edit_po_changes_the_number(self):
+        po = PO.objects.create(number="PO-NG0800003283", value=10)
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse("po_edit", args=[po.pk]), {
+            "number": "PO-NG080003283", "project": "GEM ATP", "entity": "NG",
+            "vendor": "", "spend_class": "", "value": "10.00", "opening_used": "0",
+            "status": "pending", "date": "", "note": "", "kaid_figure": "",
+        })
+        self.assertRedirects(resp, reverse("po_detail", args=[po.pk]))
+        po.refresh_from_db()
+        self.assertEqual(po.number, "PO-NG080003283")
+
+    def test_edit_po_keeps_its_own_number(self):
+        po = PO.objects.create(number="PO-3003", value=10)
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse("po_edit", args=[po.pk]), {
+            "number": "PO-3003", "value": "12", "status": "pending",
+        })
+        self.assertRedirects(resp, reverse("po_detail", args=[po.pk]))
+        self.assertEqual(PO.objects.get(pk=po.pk).value, Decimal("12.00"))
+
+    def test_edit_po_rejects_another_pos_number(self):
+        PO.objects.create(number="PO-A", value=10)
+        other = PO.objects.create(number="PO-B", value=10)
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse("po_edit", args=[other.pk]), {
+            "number": "PO-A", "value": "10", "status": "pending",
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "already exists")
+        self.assertEqual(PO.objects.get(pk=other.pk).number, "PO-B")
+
+    def test_bulk_archive_archives_selected_pos(self):
+        a = PO.objects.create(number="PO-B1", value=10)
+        b = PO.objects.create(number="PO-B2", value=10)
+        keep = PO.objects.create(number="PO-B3", value=10)
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse("po_bulk"), {
+            "action": "archive", "selected": [a.pk, b.pk],
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        self.assertTrue(PO.objects.get(pk=a.pk).is_archived)
+        self.assertTrue(PO.objects.get(pk=b.pk).is_archived)
+        self.assertFalse(PO.objects.get(pk=keep.pk).is_archived)
+
+    def test_bulk_set_status_updates_selected_pos(self):
+        a = PO.objects.create(number="PO-S1", value=10)
+        b = PO.objects.create(number="PO-S2", value=10)
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse("po_bulk"), {
+            "action": "set_status", "status": "approved", "selected": [a.pk, b.pk],
+        })
+        self.assertRedirects(resp, reverse("po_list"))
+        self.assertEqual(PO.objects.get(pk=a.pk).status, "approved")
+        self.assertEqual(PO.objects.get(pk=b.pk).status, "approved")
+
+    def test_bulk_without_selection_is_a_no_op(self):
+        po = PO.objects.create(number="PO-N1", value=10)
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse("po_bulk"), {"action": "archive"})
+        self.assertRedirects(resp, reverse("po_list"))
+        self.assertFalse(PO.objects.get(pk=po.pk).is_archived)
+
     def test_export_xlsx_matches_filters(self):
         PO.objects.create(number="PO-2001", project="GEM ATP", value=1000, opening_used=250)
         PO.objects.create(number="PO-2002", project="Other", value=800)

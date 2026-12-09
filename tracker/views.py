@@ -14,6 +14,7 @@ from django.db.models.functions import Coalesce
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.templatetags.static import static
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.views.decorators.http import require_GET
@@ -185,6 +186,58 @@ def po_add(request):
         messages.success(request, f"{po.number} added.")
         return redirect("po_detail", pk=po.pk)
     return render(request, "tracker/po_add.html", {"form": form})
+
+
+@login_required
+def po_edit(request, pk):
+    """Edit a PO's fields, including its number, from the dashboard."""
+    po = get_object_or_404(PO, pk=pk)
+    form = POForm(request.POST or None, instance=po)
+    if request.method == "POST" and form.is_valid():
+        po = form.save()
+        messages.success(request, f"{po.number} updated.")
+        return redirect("po_detail", pk=po.pk)
+    return render(request, "tracker/po_add.html", {
+        "form": form, "po": po,
+        "heading": f"Edit {po.number}",
+        "submit_label": "Save changes",
+        "cancel_url": reverse("po_detail", args=[po.pk]),
+    })
+
+
+@login_required
+def po_bulk(request):
+    """Apply one action to the POs ticked on the dashboard."""
+    if request.method != "POST":
+        return redirect("po_list")
+    pks = request.POST.getlist("selected")
+    if not pks:
+        messages.error(request, "Tick at least one purchase order first.")
+        return redirect("po_list")
+    action = request.POST.get("action")
+    selected = PO.objects.alive().filter(pk__in=pks)
+    if action == "archive":
+        count = 0
+        for po in selected:
+            po.archive(request.user)
+            count += 1
+        messages.success(
+            request, f"{count} purchase order{'s' if count != 1 else ''} archived.")
+    elif action == "set_status":
+        new = request.POST.get("status")
+        if new not in {c.value for c in PO.Status}:
+            messages.error(request, "Pick a valid status.")
+            return redirect("po_list")
+        count = 0
+        for po in selected:
+            po.apply_decision(new, "manual", "", user=request.user)
+            count += 1
+        label = PO.Status(new).label
+        messages.success(
+            request, f"{count} purchase order{'s' if count != 1 else ''} marked {label}.")
+    else:
+        messages.error(request, "Unknown bulk action.")
+    return redirect("po_list")
 
 
 @login_required

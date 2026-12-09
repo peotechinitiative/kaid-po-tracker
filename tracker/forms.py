@@ -37,7 +37,7 @@ class POForm(forms.ModelForm):
         number = self.cleaned_data["number"].strip()
         if not number:
             raise forms.ValidationError("Enter the PO number.")
-        existing = PO.objects.filter(number__iexact=number).first()
+        existing = PO.objects.filter(number__iexact=number).exclude(pk=self.instance.pk).first()
         if existing:
             if existing.is_archived:
                 raise forms.ValidationError(
